@@ -20,7 +20,7 @@
         <h1>Portaal on suletud</h1>
         <p>Andmekaitse Inspektsiooni (AKI) 1. detsembri 2026. aasta ettekirjutuse tõttu oleme sulgenud avaliku juurdepääsu portaalile.</p>
         <p>Dokumente ei saa siin enam otsida, vaadata ega alla laadida.</p>
-        <footer>Küsimused ja taotlused · <a href="mailto:karl.erss@gmail.com">karl.erss@gmail.com</a></footer>
+        <footer>Küsimused ja taotlused · <!--email_off--><a href="mailto:karl.erss@gmail.com">karl.erss@gmail.com</a><!--/email_off--></footer>
     @else
         <h1>Juurdepääs on suletud</h1>
         <p>Andmekaitse Inspektsiooni ettekirjutuse tõttu ei ole see sisu avalikult kättesaadav.</p>

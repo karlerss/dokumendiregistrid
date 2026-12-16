@@ -14,7 +14,8 @@ class PortalAccessTest extends TestCase
     {
         app(PortalAccess::class)->setOpen(false);
         $this->get('/?query=confidential')->assertOk()->assertSee('Portaal on suletud')
-            ->assertDontSee('confidential')->assertDontSee('alpinejs');
+            ->assertDontSee('confidential')->assertDontSee('alpinejs')
+            ->assertSee('<!--email_off--><a href="mailto:karl.erss@gmail.com"', false);
         foreach (['/dokumendid/999/confidential', '/toimikud/confidential', '/arhiiv', '/sitemap.xml',
             '/sitemaps/test/2024.xml', '/eemaldamistaotlus/999', '/storage/test', '/out.tsv', '/unknown'] as $path) {
             $this->get($path)->assertStatus(451)->assertDontSee('confidential')

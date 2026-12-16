@@ -3,6 +3,7 @@
 use App\Http\Controllers\DocumentAdminController;
 use App\Http\Controllers\MainController;
 use App\Http\Controllers\PiiController;
+use App\Http\Controllers\PortalAccessController;
 use App\Http\Controllers\RecheckController;
 use App\Http\Controllers\SitemapsController;
 use App\Http\Controllers\TakedownController;
@@ -62,10 +63,15 @@ Route::post('/haldus/isikuandmed/hinnang/{assessment}/labivaadatud', [PiiControl
 Route::post('/haldus/isikuandmed/redigeerimine/{redaction}/taasta', [PiiController::class, 'revert'])->name('pii.revert');
 Route::post('/haldus/isikuandmed/redigeerimine/{redaction}/failid-uuesti', [PiiController::class, 'retryFiles'])->name('pii.retryFiles');
 
+Route::get('/haldus/juurdepaas', [PortalAccessController::class, 'show'])->name('portal.access');
+Route::post('/haldus/juurdepaas', [PortalAccessController::class, 'update'])->name('portal.update');
+
 Route::get('login', [MainController::class, 'login'])->name('login');
-Route::post('login', [MainController::class, 'login']);
+Route::post('login', [MainController::class, 'login'])->name('login.submit');
 Route::get('logout', [MainController::class, 'logout'])->name('logout');
 
 Route::get('sitemap.xml', [SitemapsController::class, 'index'])->name('sitemap');
 Route::get('sitemap-pages.xml', [SitemapsController::class, 'pages'])->name('sitemap');
 Route::get('sitemaps/{orgSlug}/{year}.xml', [SitemapsController::class, 'orgSitemap'])->name('sitemap.org');
+
+Route::fallback(fn () => abort(404));

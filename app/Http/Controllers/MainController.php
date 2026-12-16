@@ -252,9 +252,10 @@ class MainController extends Controller
 
         // Handle login for POST requests
         $token = $request->input('token');
-        $adminToken = env('ADMIN_TOKEN');
+        $adminToken = (string) config('compliance.admin_token');
 
-        if ($token && $adminToken && $token === $adminToken) {
+        if (is_string($token) && $adminToken !== '' && hash_equals($adminToken, $token)) {
+            $request->session()->regenerate();
             session(['is_admin' => true]);
             return redirect('/')->with('success', 'Successfully logged in as admin');
         }

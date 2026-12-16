@@ -255,3 +255,30 @@ Runtime pieces:
 - `pip3 install pymupdf`; LibreOffice for office → PDF conversion.
 - `.env`: `OPENAI_MODEL`, `PII_DAILY_TOKEN_CAP`, `R2_PRIVATE_BUCKET`; the R2
   API token must have access to both buckets.
+
+## Public access switch
+
+A new deployment starts closed. Sign in at `/login` and use **Juurdepääs**
+at `/haldus/juurdepaas`. Closing takes effect for guests, API requests and
+direct file links. Opening requires entering `AVA` and exposes the public
+bucket again. Signed-in admins retain the web UI, but direct file links
+are blocked for everyone while closed. The token-guarded MCP endpoint
+and health check remain available. Background jobs are independent.
+
+Keep the single production origin's `storage/app` persistent and outside
+the public web root. The presence of `storage/app/portal-open` enables
+public access. Removing it closes access, including during app recovery.
+Do not add this marker to a build or restore it inadvertently from a backup.
+
+Install `deploy/docreg-access.conf` inside the portal's Nginx server block,
+adjust the absolute marker path if necessary, test the config and reload.
+Keep both R2 buckets private, including their development URLs. The file
+hostname belongs to the Worker in `deploy/file-worker`. Deploy from that
+directory with Wrangler. The Worker checks the uncached Nginx status on
+every request and only reads the EU adr-docs bucket on an explicit open
+response. Never cache either hostname ahead of the access checks.
+Use `node --test deploy/file-worker/worker.test.mjs` and
+`./vendor/bin/phpunit --filter PortalAccessTest` before deployment.
+After cutover purge both hostnames, check a real cached URL with GET,
+HEAD and a one-byte range, and confirm the public homepage gives the
+notice while the admin control remains usable.

@@ -16,7 +16,7 @@
 <body>
 <nav class="border-b-gray-200 border-b mb-4">
     <div class="container mx-auto px-4">
-        <ul class="flex gap-6 grid-cols ">
+        <ul class="flex flex-wrap gap-x-6">
             <li class="py-4"><a class="{{request()->is('/') ? 'font-bold': ''}}" href="/">Dokumendiregistrite otsing</a></li>
             <li class="py-4"><a class="{{request()->is('arhiiv*') ? 'font-bold': ''}}" href="/arhiiv">Arhiiv</a></li>
             <li class="py-4"><a class="{{request()->is('projektist') ? 'font-bold': ''}}"
@@ -24,6 +24,7 @@
             <li class="py-4"><a class="{{request()->is('api/*') || request()->is('api') ? 'font-bold': ''}}"
                                 href="/api/docs">API</a></li>
             @if(session('is_admin'))
+                <li class="py-4"><a class="font-bold underline" href="{{ route('portal.access') }}">Juurdepääs · {{ app(\App\Support\PortalAccess::class)->isOpen() ? 'avatud' : 'suletud' }}</a></li>
                 <li class="py-4"><a class="{{request()->is('haldus/eemaldamistaotlused*') ? 'font-bold': ''}}"
                                     href="{{ route('takedowns.index') }}">Taotlused</a></li>
                 <li class="py-4"><a class="{{request()->is('haldus/kontroll*') ? 'font-bold': ''}}"

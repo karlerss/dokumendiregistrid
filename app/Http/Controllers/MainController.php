@@ -255,7 +255,7 @@ class MainController extends Controller
         $adminToken = (string) config('compliance.admin_token');
 
         if (is_string($token) && $adminToken !== '' && hash_equals($adminToken, $token)) {
-            $request->session()->regenerate();
+            $request->session()->regenerate(true);
             session(['is_admin' => true]);
             return redirect('/')->with('success', 'Successfully logged in as admin');
         }
@@ -265,7 +265,8 @@ class MainController extends Controller
 
     public function logout()
     {
-        session()->forget('is_admin');
+        session()->invalidate();
+        session()->regenerateToken();
         return redirect('/')->with('success', 'Successfully logged out');
     }
 

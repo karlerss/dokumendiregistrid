@@ -2,7 +2,7 @@
 
 @section('title', "$document->title - {$document->organisation->name}")
 
-@section('description', $document->ai_summary ? strip_tags($document->ai_summary) : null)
+@section('description', $document->ai_summary ? strip_tags($document->ai_summary) : '')
 
 @section('head')
     <link rel="canonical"
@@ -10,6 +10,7 @@
 @endsection
 
 @section('content')
+    @php($privateFiles = session('is_admin') === true && !app(\App\Support\PortalAccess::class)->isOpen())
     <div class="px-4">
         <div class="container mx-auto bg-white mb-8">
             <h1 class="text-3xl mb-4 font-bold">{{ $document->title }}</h1>
@@ -301,6 +302,9 @@
         @if($document->files->count())
             <div class="container mx-auto">
                 <h2 class="text-2xl font-bold mb-4">Failid</h2>
+                @if($privateFiles)
+                    <p id="file-session-error" role="alert" hidden>Failidele juurdepääsu ei õnnestunud kinnitada. Laadi leht uuesti või logi uuesti sisse.</p>
+                @endif
             </div>
             <div class="grid gap-4 grid-cols-4">
                 <div class="md:col-span-1 col-span-4">
@@ -375,10 +379,12 @@
                                             <x-bladewind.alert type="info" shade="faint">Originaalfail on isikuandmete kaitseks eemaldatud. Redigeeritud tekst on saadaval vahekaardil „Tekst“.</x-bladewind.alert>
                                         @elseif($file->redacted_location)
                                             @if(\Illuminate\Support\Str::endsWith($file->redacted_location, '.pdf'))
-                                                <iframe src="{{$file->url}}" style="width: 100%; height: 90vh"></iframe>
+                                                <iframe {{ $privateFiles ? 'data-file-src' : 'src' }}="{{$file->url}}" style="width: 100%; height: 90vh"></iframe>
                                             @else
                                                 <pre style="white-space: pre-wrap;">{{$file->contents}}</pre>
                                             @endif
+                                        @elseif($privateFiles && ($file->parsed_with === \App\Lib\Parser\DocxParser::class || $file->getExtension() === 'xlsx'))
+                                            <p>Office’i faili vaatamiseks <a class="underline" href="{{ $file->url }}">laadi fail alla</a>.</p>
                                         @else
                                         @switch($file->parsed_with)
                                             @case(\App\Lib\Parser\AsiceParser::class)
@@ -396,7 +402,7 @@
 
                                                 @break
                                             @case(\App\Lib\Parser\PdfParser::class)
-                                                <iframe src="{{$file->url}}" style="width: 100%; height: 90vh"></iframe>
+                                                <iframe {{ $privateFiles ? 'data-file-src' : 'src' }}="{{$file->url}}" style="width: 100%; height: 90vh"></iframe>
                                                 @break
                                             @case(\App\Lib\Parser\DocxParser::class)
                                                 <iframe
@@ -416,7 +422,7 @@
                                                 @break
                                             @default
                                                 @if($file->isImage())
-                                                    <img src="{{$file->url}}" alt="{{$file->name}}">
+                                                    <img {{ $privateFiles ? 'data-file-src' : 'src' }}="{{$file->url}}" alt="{{$file->name}}">
                                                 @elseif($file->getExtension() === 'xlsx')
                                                     <iframe
                                                         src="about:blank"
@@ -478,6 +484,16 @@
 
 @section('script')
     <script>
+        @if($privateFiles && $document->files->isNotEmpty())
+        fileSession.then(ready => {
+            if (!ready) {
+                document.getElementById('file-session-error').hidden = false;
+                return;
+            }
+            document.querySelectorAll('[data-file-src]').forEach(el => el.src = el.dataset.fileSrc);
+        });
+        @endif
+
         function setOfficeIframe(iframe, url) {
             try {
                 iframe.contentWindow.location.replace(url);

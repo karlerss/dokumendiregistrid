@@ -194,11 +194,11 @@ also matching documents the source restricts under AvTS § 35 lg 1 p 12).
 `COMPLIANCE_TOMBSTONE_KEEP_TEXT=false` makes removal also blank the title,
 recipient and responsible person (default: kept).
 
-Files are served from R2 through Cloudflare, which caches them for up to
-4 hours. Set `CLOUDFLARE_ZONE_ID` and `CLOUDFLARE_API_TOKEN` (a token with
+The file Worker serves R2 objects with private, no-store responses.
+Set `CLOUDFLARE_ZONE_ID` and `CLOUDFLARE_API_TOKEN` (a token with
 only Zone > Cache Purge > Purge on the zone) so every delete, withhold or
-removal of a public file also purges its URL; without them a deleted file
-can stay downloadable from the cache. `check_exposure` probes with a
+removal of a public file invalidates any legacy cached responses.
+`check_exposure` probes with a
 one-byte GET, so it sees what the cache serves and reports `cache`
 (`HIT`, `MISS`, ...).
 
@@ -261,9 +261,14 @@ Runtime pieces:
 A new deployment starts closed. Sign in at `/login` and use **Juurdepääs**
 at `/haldus/juurdepaas`. Closing takes effect for guests, API requests and
 direct file links. Opening requires entering `AVA` and exposes the public
-bucket again. Signed-in admins retain the web UI, but direct file links
-are blocked for everyone while closed. The token-guarded MCP endpoint
-and health check remain available. Background jobs are independent.
+bucket again. Signed-in admins retain the web UI and file access. Load a
+portal page after login to enable direct file links in the same browser.
+JavaScript exchanges a 60-second grant for a Secure, HttpOnly cookie scoped
+to the file host. The Laravel session cookie stays on the portal. The Worker
+checks each admin read against the live session without extending it. Logout
+and expiry revoke file access. Office files are downloaded locally while
+closed because the external viewer has no admin session. The token-guarded
+MCP endpoint and health check remain available. Background jobs are independent.
 
 Keep the single production origin's `storage/app` persistent and outside
 the public web root. The presence of `storage/app/portal-open` enables
@@ -274,11 +279,14 @@ Install `deploy/docreg-access.conf` inside the portal's Nginx server block,
 adjust the absolute marker path if necessary, test the config and reload.
 Keep both R2 buckets private, including their development URLs. The file
 hostname belongs to the Worker in `deploy/file-worker`. Deploy from that
-directory with Wrangler. The Worker checks the uncached Nginx status on
-every request and only reads the EU adr-docs bucket on an explicit open
-response. Never cache either hostname ahead of the access checks.
+directory with Wrangler. The Worker reads only the EU adr-docs bucket.
+It requires either an explicit admin response from the stateless Laravel `/_file-session`
+endpoint or an explicit open response from Nginx at `/_file-access`.
+Keep the session and cache server-side and shared across PHP requests,
+and preserve the Authorization header to PHP. Never cache either hostname
+ahead of the access checks.
 Use `node --test deploy/file-worker/worker.test.mjs` and
-`./vendor/bin/phpunit --filter PortalAccessTest` before deployment.
+`./vendor/bin/phpunit --filter 'PortalAccessTest|FileSessionTest'` before deployment.
 After cutover purge both hostnames, check a real cached URL with GET,
 HEAD and a one-byte range, and confirm the public homepage gives the
 notice while the admin control remains usable.

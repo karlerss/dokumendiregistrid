@@ -5,7 +5,7 @@
     <h1 class="text-3xl font-bold mb-6">Avalik juurdepääs</h1>
     @if(session('saved'))<p role="status" class="mb-4">Seadistus on salvestatud.</p>@endif
     <p class="mb-3">Portaal ja failid on <strong>{{ $open ? 'avalikud' : 'suletud' }}</strong>.</p>
-    <p class="mb-6">Muudatus kehtib kõigile külastajatele ning hõlmab otsingut, dokumente, API-t ja failide otselinke. Haldurina saad suletud portaalis dokumente vaadata. Failide otselingid jäävad ka haldurile suletuks.</p>
+    <p class="mb-6">Muudatus kehtib kõigile külastajatele ning hõlmab otsingut, dokumente, API-t ja failide otselinke. Sisselogitud haldurina saad ka suletud portaalis dokumente ja faile vaadata. Teistele jäävad failide otselingid suletuks.</p>
     <form method="post" action="{{ route('portal.update') }}">
         @csrf
         <input type="hidden" name="state" value="{{ $open ? 'closed' : 'open' }}">

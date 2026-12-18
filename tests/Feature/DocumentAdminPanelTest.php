@@ -11,6 +11,7 @@ use App\Models\File;
 use App\Models\Organisation;
 use App\Models\ReviewItem;
 use App\Models\TakedownRequest;
+use App\Support\PortalAccess;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
@@ -39,6 +40,19 @@ class DocumentAdminPanelTest extends TestCase
     private function admin(): static
     {
         return $this->withSession(['is_admin' => true])->from(route('document', ['document' => $this->doc->id]));
+    }
+
+    public function test_closed_portal_waits_for_file_auth_and_keeps_office_links_private(): void
+    {
+        app(PortalAccess::class)->setOpen(false);
+        $this->doc->files()->first()->update(['parsed_with' => \App\Lib\Parser\PdfParser::class]);
+        $this->doc->files()->create(['name' => 'memo.docx', 'location' => 'K/memo.docx',
+            'parsed_with' => \App\Lib\Parser\DocxParser::class]);
+
+        $this->admin()->get(route('document', $this->doc))->assertOk()
+            ->assertSee('/_file-grant')->assertSee('https://adr-docs.karlerss.com/_session')
+            ->assertSee('data-file-src="', false)->assertSee('laadi fail alla')
+            ->assertDontSee('view.officeapps.live.com');
     }
 
     public function test_admins_see_every_admin_section_on_the_document_page(): void

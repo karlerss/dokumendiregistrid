@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\DocumentAdminController;
+use App\Http\Controllers\FileSessionController;
 use App\Http\Controllers\MainController;
 use App\Http\Controllers\PiiController;
 use App\Http\Controllers\PortalAccessController;
@@ -65,6 +66,9 @@ Route::post('/haldus/isikuandmed/redigeerimine/{redaction}/failid-uuesti', [PiiC
 
 Route::get('/haldus/juurdepaas', [PortalAccessController::class, 'show'])->name('portal.access');
 Route::post('/haldus/juurdepaas', [PortalAccessController::class, 'update'])->name('portal.update');
+
+Route::post('/_file-grant', [FileSessionController::class, 'grant']);
+Route::match(['GET', 'POST'], '/_file-session', [FileSessionController::class, 'verify'])->withoutMiddleware('web');
 
 Route::get('login', [MainController::class, 'login'])->name('login');
 Route::post('login', [MainController::class, 'login'])->name('login.submit');

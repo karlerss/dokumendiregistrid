@@ -11,6 +11,26 @@
     @vite('resources/css/app.css')
     <title>@yield('title')</title>
     <meta name="description" content="@yield('description')">
+    @if(session('is_admin') === true && !app(\App\Support\PortalAccess::class)->isOpen())
+        <script>
+            // Keep both session cookies host-only. Previews wait for the file host
+            // to set its own HttpOnly cookie before loading any protected bytes.
+            const fileSession = (async () => {
+                const grant = await fetch('/_file-grant', {
+                    method: 'POST', headers: { 'X-CSRF-TOKEN': @js(csrf_token()) },
+                    cache: 'no-store', redirect: 'error',
+                });
+                if (!grant.ok) return false;
+                const token = await grant.text();
+                if (!/^[a-f0-9]{64}$/.test(token)) return false;
+                const result = await fetch('https://adr-docs.karlerss.com/_session', {
+                    method: 'POST', body: token, credentials: 'include',
+                    referrerPolicy: 'no-referrer', redirect: 'error',
+                });
+                return result.status === 204;
+            })().catch(() => false);
+        </script>
+    @endif
     @yield('head')
 </head>
 <body>

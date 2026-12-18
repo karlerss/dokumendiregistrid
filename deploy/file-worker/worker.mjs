@@ -12,6 +12,50 @@ a{color:#0c5961;text-underline-offset:.2em}</style>
 <p>Andmekaitse Inspektsiooni ettekirjutuse tõttu ei ole see fail avalikult kättesaadav.</p>
 <a href="${home}">Loe lähemalt portaali avalehelt</a></main></html>`;
 
+const cookieName = '__Host-adr-files';
+const portalOrigin = new URL(home).origin;
+const sessionPattern = /^[A-Za-z0-9+/]{100,1000}={0,2}$/;
+
+async function verify(token, method) {
+    try {
+        const response = await fetch(home + '_file-session', {
+            method, headers: { Authorization: 'Bearer ' + token },
+            redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(4000),
+        });
+        if (response.status === 204 && response.headers.get('X-Portal-Access') === 'admin') {
+            return response.headers;
+        }
+    } catch { /* Failed verification never grants access. */ }
+    return null;
+}
+
+async function exchange(request) {
+    const headers = { ...noStore, 'Access-Control-Allow-Origin': portalOrigin,
+        'Access-Control-Allow-Credentials': 'true' };
+    const denied = () => new Response(null, { status: 451, headers });
+    if (request.headers.get('Origin') !== portalOrigin || request.headers.get('Content-Length') !== '64') {
+        return denied();
+    }
+    const grant = await request.text();
+    if (!/^[a-f0-9]{64}$/.test(grant)) return denied();
+    const result = await verify(grant, 'POST');
+    const token = result?.get('X-File-Session') ?? '';
+    const lifetime = result?.get('X-File-Lifetime') ?? '';
+    if (!sessionPattern.test(token) || !/^[1-9][0-9]{0,7}$/.test(lifetime)) return denied();
+    return new Response(null, { status: 204, headers: {
+        ...headers,
+        'Set-Cookie': `${cookieName}=${token}; Max-Age=${lifetime}; Path=/; Secure; HttpOnly; SameSite=Lax`,
+    } });
+}
+
+async function isAdmin(request) {
+    const cookies = (request.headers.get('Cookie') || '').split(';').map(c => c.trim())
+        .filter(c => c.startsWith(cookieName + '='));
+    if (cookies.length !== 1) return false;
+    const token = cookies[0].slice(cookieName.length + 1);
+    return sessionPattern.test(token) && !!await verify(token, 'GET');
+}
+
 async function isOpen() {
     try {
         // Never forward visitor headers, keys or query strings to the portal.
@@ -27,7 +71,11 @@ async function isOpen() {
 export default {
     async fetch(request, env) {
         const head = request.method === 'HEAD';
-        if (!await isOpen()) {
+        if (request.method === 'POST' && new URL(request.url).pathname === '/_session') {
+            return exchange(request);
+        }
+        const admin = (head || request.method === 'GET') && await isAdmin(request);
+        if (!admin && !await isOpen()) {
             return new Response(head ? null : page, { status: 451, headers: {
                 ...noStore, 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex',
                 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
@@ -49,7 +97,7 @@ export default {
         let file;
         try {
             file = head ? await env.FILES.head(key)
-                : await env.FILES.get(key, range ? { range: request.headers } : {});
+                : await env.FILES.get(key, range ? { range: new Headers({ Range: request.headers.get('Range') }) } : {});
         } catch (error) {
             return new Response(null, { status: /\(10039\)$/.test(error.message) ? 416 : 502, headers: noStore });
         }
@@ -58,6 +106,11 @@ export default {
         const headers = new Headers();
         file.writeHttpMetadata(headers);
         headers.set('Cache-Control', noStore['Cache-Control']);
+        if (admin) {
+            headers.set('Referrer-Policy', 'no-referrer');
+            headers.set('X-Robots-Tag', 'noindex');
+            headers.set('Cross-Origin-Resource-Policy', 'same-site');
+        }
         headers.set('ETag', file.httpEtag);
         headers.set('Accept-Ranges', 'bytes');
         headers.set('X-Content-Type-Options', 'nosniff');

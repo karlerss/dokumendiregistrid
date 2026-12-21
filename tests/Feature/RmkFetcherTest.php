@@ -112,6 +112,23 @@ class RmkFetcherTest extends TestCase
         $this->assertEquals(411048, $callbackData[0]['data']['id']);
     }
 
+    public function test_forward_scan_crosses_a_32_id_gap_and_stops_after_200_consecutive_misses(): void
+    {
+        Http::fake([
+            'https://adr.rmk.ee/api/dokument/421397' => Http::response(['status' => true, 'data' => ['id' => 421397]]),
+            'https://adr.rmk.ee/api/dokument/*' => Http::response(['status' => true, 'data' => false]),
+        ]);
+
+        $fetcher = new RMKFetcher(new Organisation());
+        $ids = [];
+        $fetcher->enumerateForwards(421365, callback: function (array $data) use (&$ids) {
+            $ids[] = $data['data']['id'];
+        });
+
+        $this->assertSame([421397], $ids);
+        Http::assertSentCount(32 + 1 + 200);
+    }
+
     public function test_it_does_not_create_file_records_for_restricted_files()
     {
         $jsonResponse = file_get_contents(__DIR__ . '/../__fixtures/rmk_document_410948.json');

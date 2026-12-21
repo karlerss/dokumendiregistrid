@@ -53,7 +53,7 @@ class RMKFetcher extends BaseFetcher implements Enumeratable
         }
     }
 
-    public function enumerateForwards(int $minId, int $maxFailures = 30, callable $callback = null): void
+    public function enumerateForwards(int $minId, int $maxFailures = 200, callable $callback = null): void
     {
         // enumerates in ascending order
         // check if not 404 and then pass contents to callback

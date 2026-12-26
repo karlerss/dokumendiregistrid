@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Jobs\AssessDocumentPii;
 use App\Jobs\ExtractDocumentPii;
 use App\Lib\LLM\AiProvider;
+use App\Lib\Parser\DoclingParser;
 use App\Lib\Pii\Assessor;
 use App\Lib\Pii\Contexts;
 use App\Lib\Pii\Extractor;
@@ -22,6 +23,7 @@ use App\Models\PiiRedaction;
 use App\Models\PiiSubject;
 use App\Models\Signature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
@@ -208,7 +210,7 @@ class PiiPipelineTest extends TestCase
             public function redact(string $inputPath, string $outputPath, array $forms): array
             {
                 file_put_contents($outputPath, '%PDF redacted');
-                return ['hits' => array_fill_keys($forms, 1), 'pages' => 1];
+                return ['hits' => ['Mari Maasikas' => 2] + array_fill_keys($forms, 1), 'pages' => 1];
             }
 
             public function convertToPdf(string $inputPath, string $outputDir): string
@@ -267,6 +269,60 @@ class PiiPipelineTest extends TestCase
         Storage::disk('r2_private')->assertMissing('abc/vastus.pdf');
         $this->assertNull($reverted->redacted_at);
         $this->assertNotNull($redaction->fresh()->reverted_at);
+    }
+
+    public function test_pdf_publication_requires_verified_output_and_all_expected_matches_per_file(): void
+    {
+        $doc = $this->document();
+        $doc->files()->first()->update(['contents' => 'Unrelated', 'html' => null, 'name' => 'other.pdf']);
+        $cases = [
+            'scan.pdf' => 'Mari Maasikas',
+            'miss.pdf' => 'Mari Maasikas',
+            'partial.pdf' => "Mari Maasikas\nMari Maasikas",
+            'unverified.pdf' => 'Mari Maasikas',
+            'html.pdf' => null,
+            'Mari Maasikas.pdf' => null,
+        ];
+        $files = [];
+        foreach ($cases as $name => $contents) {
+            Storage::disk('r2')->put("abc/$name", $name);
+            $files[$name] = $doc->files()->create([
+                'name' => $name, 'location' => "abc/$name", 'contents' => $contents,
+                'html' => $name === 'html.pdf' ? '<p>Mari <b>Maasikas</b></p>' : null,
+                'parsed_with' => DoclingParser::OCR,
+            ]);
+        }
+
+        $plan = (new RedactionPlanner())->planFromStrings($doc->fresh(), ['Mari Maasikas', 'Other file only']);
+        foreach ($files as $file) {
+            $this->assertSame(RedactionPlanner::ACTION_REDACT_PDF, $plan['files'][$file->id]['action']);
+        }
+        $this->assertSame(RedactionPlanner::ACTION_KEEP, $plan['files'][$doc->files()->first()->id]['action']);
+
+        Process::fake(function ($process) {
+            $name = file_get_contents($process->command[2]);
+            file_put_contents($process->command[3], '%PDF candidate ' . $name);
+            return Process::result(json_encode([
+                'verified' => $name !== 'unverified.pdf', 'pages' => 1,
+                'hits' => ['Mari Maasikas' => in_array($name, ['scan.pdf', 'partial.pdf', 'unverified.pdf'], true) ? 1 : 0,
+                    'Other file only' => 0],
+            ]));
+        });
+        $row = PiiRedaction::create(['document_id' => $doc->id, 'applied_by' => 'admin', 'plan' => $plan]);
+        (new \App\Jobs\RedactDocument($row->id))->handle(app(Redactor::class));
+        $this->assertSame(PiiRedaction::STATUS_PARTIAL, $row->refresh()->files_status, json_encode($row->log));
+        foreach ($files as $name => $file) {
+            $file->refresh();
+            Storage::disk('r2_private')->assertExists($file->location);
+            Storage::disk('r2')->assertMissing($file->location);
+            if (in_array($name, ['scan.pdf', 'Mari Maasikas.pdf'], true)) {
+                $this->assertSame('%PDF candidate ' . $name, Storage::disk('r2')->get($file->redacted_location));
+            } else {
+                $this->assertNull($file->redacted_location);
+                $this->assertNull($file->url);
+            }
+        }
+        $this->assertCount(3, Storage::disk('r2')->allFiles(), 'Only two verified copies and the unrelated original');
     }
 
     public function test_text_step_fails_and_rolls_back_when_a_form_survives(): void

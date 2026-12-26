@@ -145,6 +145,6 @@ class PromptBuilder
         if ($this->hasTextContent() || $this->document->files->isEmpty()) {
             return false;
         }
-        return $this->document->files->contains(fn(File $f) => in_array($f->getExtension(), ['pdf', 'jpg', 'jpeg', 'png', 'tif', 'tiff'], true));
+        return $this->document->files->contains(fn(File $f) => $f->getExtension() === 'pdf' || $f->isImage());
     }
 }

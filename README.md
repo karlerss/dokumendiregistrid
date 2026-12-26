@@ -27,23 +27,34 @@ parses them into searchable plain text and HTML.
 
 ## Supported file formats
 
-Parsing is dispatched by `FileParser` based on extension:
+Imports and replacement uploads use `FileParser::forPath()`. A local
+[Docling Serve](https://github.com/docling-project/docling-serve) process
+converts documents to searchable text and HTML, reusing models between files.
 
-- PDF — text and HTML via Apache PDFBox (bundled jar at
-  `app/Lib/Parser/bin/pdfbox-app-3.0.2.jar`).
-- DOCX, RTF, TXT.
-- EML and MSG (Outlook) email messages.
-- ASiC-E / BDOC containers (`.asice`, `.bdoc`) — Estonian digitally signed
-  containers; signatures are extracted into the `signatures` table and the
-  contained files are parsed recursively.
-- Generic directories.
+- PDF, including mixed digital and scanned pages, and image attachments
+  (JPEG, PNG, GIF, TIFF, BMP, WebP). Tesseract reads bitmap regions in
+  Estonian and English while Docling retains embedded PDF text.
+- Word, Excel, PowerPoint, OpenDocument, RTF, CSV, plain text, HTML/MHTML,
+  Markdown, AsciiDoc, LaTeX, EPUB, WebVTT and iCalendar.
+- MSG and decoded EML bodies. The mail parsers still unpack attachments
+  recursively. EML headers remain separate for redaction.
+- ASiC-E and BDOC containers keep their signature records and file hierarchy.
+  Their attachments follow the same conversion path as top-level files.
+
+If conversion times out, fails, returns partial results or finds no text,
+the existing PDFBox, LibreOffice, RTF, text and email parsers provide
+fallbacks where available. Other attachments retain their original bytes
+without extracted text. Existing database rows are unchanged. Rebuilding
+the search index alone does not reparse files.
 
 ## Requirements
 
 - PHP 8.3 with `ext-dom`, `ext-libxml`, `ext-simplexml`, `ext-zip`.
 - Composer.
 - Node.js + npm (for the front-end assets).
-- Java (required by the bundled PDFBox jar for PDF parsing).
+- Java for the bundled PDFBox fallback, LibreOffice for legacy Office
+  formats and RTF, and Tesseract with Estonian, English and OSD data for OCR.
+- Python 3.11+ for Docling Serve (tested with Python 3.12).
 - Python 3 with the [`extract_msg`](https://pypi.org/project/extract-msg/)
   module (required for parsing Outlook `.msg` files).
 - SQLite (default database; FTS5 is used for full-text search).
@@ -65,6 +76,45 @@ npm run build
 
 Then serve the application with `php artisan serve` (or any PHP-FPM /
 web-server setup).
+
+### Local conversion and OCR
+
+Install the service on the ingestion host. On Debian or Ubuntu, install
+`python3-venv libreoffice tesseract-ocr tesseract-ocr-est tesseract-ocr-eng tesseract-ocr-osd`.
+Check that `tesseract --list-langs` includes `est`, `eng` and `osd`.
+From the repository root, run these setup commands as root for systemd:
+
+```bash
+python3 -m venv /opt/docling/venv
+/opt/docling/venv/bin/pip install -r deploy/docling-requirements.txt
+/opt/docling/venv/bin/docling-tools models download -o /opt/docling/models layout tableformer
+cp deploy/docregistries-docling.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now docregistries-docling
+curl -fsS http://127.0.0.1:5001/health
+```
+
+For development, install the same requirements in a virtual environment
+and run `DOCLING_SERVE_LOAD_MODELS_AT_BOOT=false docling-serve run --host 127.0.0.1 --port 5001`.
+The development server downloads missing models on first use. The systemd
+unit uses the preloaded model directory and restricts network access to
+loopback. Keep the service private because it receives document bytes.
+The PHP process still needs `python3 -m extract_msg` for Outlook attachments.
+
+The defaults in `.env.example` enable local conversion and OCR. Set
+`DOCLING_URL=` to bypass Docling, `DOCLING_OCR=false` to disable ingestion OCR,
+or `DOCLING_OCR_LANGUAGES=est,eng` to select installed Tesseract language
+codes. `DOCLING_TIMEOUT` is the HTTP timeout in seconds per attachment.
+If increasing it, also raise the server's `DOCLING_SERVE_MAX_SYNC_WAIT`
+and check the caller's timeout. The standard test suite uses fakes or
+fallbacks and does not require the service.
+
+To check a running service with synthetic bilingual scans and a mixed PDF,
+install PHP GD with FreeType and run the opt-in integration test:
+
+```bash
+DOCLING_TEST_URL=http://127.0.0.1:5001 vendor/bin/phpunit tests/Integration/DoclingOcrTest.php
+```
 
 ## Configuration
 
@@ -270,6 +320,18 @@ in `pii_plan.md`.
   dompdf (`App\Lib\Pii\MessageRenderer`) before the PyMuPDF pass. Images and
   signed containers are withheld. Fully revertible.
 
+Every affected PDF gets a redaction attempt, including short, scanned and
+mixed PDFs. The worker searches embedded text and uses Tesseract on pages
+with images or no readable text. PyMuPDF removes matching glyphs and
+image pixels. The worker reopens the saved PDF, checks its text and runs
+fresh OCR on the scanned pages. It also checks the number of matches
+against that file's original text and HTML. A name found only in the
+filename or another attachment does not require a match in the PDF body.
+
+Only verified copies are published. If verification fails or cannot finish,
+the original stays private and the file step can be retried. OCR can miss
+text, especially in poor scans. Review sensitive copies visually.
+
 Nothing is hidden or redacted automatically; the source registry, the model
 and takedown requesters never affect visibility directly.
 
@@ -277,7 +339,15 @@ Runtime pieces:
 
 - `php artisan schedule:run` every minute (cron) → `pii:enqueue` dispatches jobs.
 - `deploy/docregistries-queue.service` runs `queue:work database`.
-- `pip3 install pymupdf`; LibreOffice for office → PDF conversion.
+- Install `python3 -m pip install -r deploy/redaction-requirements.txt` in
+  the queue worker's Python environment (`PII_PYTHON`, default `python3`).
+  Install Tesseract and the languages in `DOCLING_OCR_LANGUAGES` on that
+  host too. If auto-discovery fails, set `TESSDATA_PREFIX` in the worker's
+  environment to the directory containing the trained data. Verification
+  runs locally even when ingestion OCR or Docling Serve is disabled.
+- Verify the worker environment with
+  `python3 -m unittest discover -s tests/Integration -p test_pdf_redaction.py -v`.
+  Office conversion also requires LibreOffice.
 - `.env`: `OPENAI_MODEL`, `PII_DAILY_TOKEN_CAP`, `R2_PRIVATE_BUCKET`; the R2
   API token must have access to both buckets.
 

@@ -14,6 +14,13 @@ return [
     |
     */
 
+    'docling' => [
+        'url' => env('DOCLING_URL', 'http://127.0.0.1:5001'),
+        'timeout' => (int) env('DOCLING_TIMEOUT', 120),
+        'ocr' => env('DOCLING_OCR', true),
+        'ocr_languages' => explode(',', env('DOCLING_OCR_LANGUAGES', 'est,eng')),
+    ],
+
     'postmark' => [
         'token' => env('POSTMARK_TOKEN'),
     ],

@@ -7,6 +7,21 @@ on:
     branches: [ "main" ]
 
 jobs:
+  pdf-redaction:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Install PDF redaction and OCR dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y tesseract-ocr tesseract-ocr-est tesseract-ocr-eng
+        python -m pip install -r deploy/redaction-requirements.txt
+    - name: Verify native, scanned and mixed PDF redaction
+      run: python -m unittest discover -s tests/Integration -p test_pdf_redaction.py -v
+
   laravel-tests:
 
     runs-on: ubuntu-latest

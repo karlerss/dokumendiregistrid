@@ -75,8 +75,8 @@ Implemented as planned with §8's decisions, plus these deviations and facts:
   row is the undo record.
 - A failed or partial file step can be re-run from the detail page
   (**Proovi faile uuesti**); files already moved are skipped.
-- Not done: Tesseract/OCR (scanned PDFs are `needs_ocr` and withheld on
-  redaction); cross-document lookups (dropped by decision).
+- PDF redaction uses Tesseract on scanned and mixed pages and verifies the
+  saved copy before publication. Cross-document lookups were dropped by decision.
 
 **Prod prerequisites before first use**: R2 API token with access to
 `adr-docs-private` (the current token is scoped to `adr-docs` only), valid
@@ -116,7 +116,7 @@ crontab line.
 | PII worker service | continuous extraction + assessment + queued redaction steps, independent of the re-check daemon so LLM latency never slows checks | `deploy/docregistries-pii.service`, runs `pii:worker` in a loop (sleep 60 s when idle); heartbeat like the re-check daemon |
 | PyMuPDF | true PDF redaction (removes glyphs and image regions, not an overlay) | `pip3 install pymupdf` on prod; `app/Lib/Pii/bin/redact_pdf.py` |
 | LibreOffice | DOCX/RTF/XLSX → PDF so they can be redacted with the same script | already installed (`/usr/bin/soffice`) |
-| Tesseract (optional, later) | scanned PDFs with no text layer cannot be redacted by string search | not installed; such PDFs get `NEEDS_OCR` and their original is withheld instead |
+| Tesseract | locate and verify text in scanned regions | install Estonian and English language data on the queue worker |
 | Private storage | withheld originals must stop being publicly fetchable; the whole bucket is public | second R2 bucket `adr-docs-private` + `r2_private` disk (no public domain). Redacted copies go to the public bucket under a new random key |
 | Cost guard | one call per document; must not run away when the selection grows | per-document token accounting; `PII_DAILY_TOKEN_CAP` env; worker pauses extraction when the cap is hit and the admin page shows it |
 | Prompt/rule versioning | results must be reproducible; version bumps must re-run automatically | `prompt_version`, `schema_version`, `rules_version` columns; the worker re-extracts / re-assesses whatever is behind the current version |
@@ -421,8 +421,7 @@ File step (worker), per file according to the plan:
 
 | type | action |
 |---|---|
-| PDF with text layer | `redact_pdf.py`: `search_for` each surface form on each page, `add_redact_annot`, `apply_redactions`; upload to public bucket under a new key → `redacted_location`; original copied to private bucket, deleted from public |
-| PDF without text layer | withheld; `needs_ocr` noted |
+| PDF (digital, scanned or mixed) | Redact native text and image pixels. Reopen the result and verify its text, fresh OCR and per-file match counts. Publish a verified copy under a new key and move the original to private storage. Withhold the download if verification fails. |
 | DOCX / RTF / ODT / XLSX | `soffice --headless --convert-to pdf`, then as PDF; the DOCX itself is withheld |
 | EML / MSG | withheld (the page renders from `html`/`contents`) |
 | ASiC-E / BDOC container | withheld (signed, cannot be altered); inner files handled individually |
@@ -440,9 +439,9 @@ tekst on redigeeritud" in place of the link/iframe; the API exposes the same.
 Revert (button): restore every `before` value, move originals back, delete
 redacted copies, clear `redacted_*`, re-index.
 
-Known limit: PyMuPDF redaction is string-based; a name written differently in
-the PDF than in PDFBox's extraction (ligatures, hyphenation at line end) is a
-miss. The log reports hit counts per form per file so the admin sees zeros.
+OCR and text extraction may disagree on spelling, ligatures or hyphenation.
+Fewer hits than expected from the original extraction fail the file step.
+Text missed by both extraction and verification can still require manual review.
 
 ## 7. Rollout
 

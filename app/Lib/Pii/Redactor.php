@@ -209,6 +209,7 @@ class Redactor
         }
         $plan = $redaction->plan;
         $actions = $plan['files'] ?? [];
+        $originalFiles = $redaction->before['files'] ?? [];
         $forms = array_map(fn($r) => $r['surface'], $plan['replacements'] ?? []);
         $replacements = $plan['replacements'] ?? [];
 
@@ -227,7 +228,7 @@ class Redactor
             }
             try {
                 $extra = match ($action) {
-                    RedactionPlanner::ACTION_REDACT_PDF => $this->redactPdfFile($file, $forms, false, $replacements),
+                    RedactionPlanner::ACTION_REDACT_PDF => $this->redactPdfFile($file, $forms, false, $replacements, $originalFiles[$file->id] ?? null),
                     RedactionPlanner::ACTION_CONVERT_AND_REDACT => $this->redactPdfFile($file, $forms, true, $replacements),
                     RedactionPlanner::ACTION_REWRITE_TEXT => $this->rewriteText($file, $replacements),
                     RedactionPlanner::ACTION_RENDER_AND_REDACT => $this->renderAndRedact($file, $forms, $replacements),
@@ -260,7 +261,7 @@ class Redactor
     }
 
     /** @return array{hits: array, pages: int, redacted_location: string, cells?: int} */
-    private function redactPdfFile(File $file, array $forms, bool $convertFirst, array $replacements = []): array
+    private function redactPdfFile(File $file, array $forms, bool $convertFirst, array $replacements, ?array $before = null): array
     {
         $dir = $this->tempDir();
         $extra = [];
@@ -282,8 +283,11 @@ class Redactor
                 }
                 $src = $this->pdf->convertToPdf($src, $dir);
             }
-            $out = $dir . '/redacted.pdf';
+            $out = $dir . '/' . Str::random(16) . '.pdf';
             $result = $this->pdf->redact($src, $out, $forms);
+            if (!$convertFirst) {
+                $this->verifyPdfHits($before, $forms, $result['hits']);
+            }
 
             $baseName = pathinfo($file->name, PATHINFO_FILENAME) ?: 'fail';
             $key = Str::random(32) . '/' . $baseName . '.pdf';
@@ -293,6 +297,30 @@ class Redactor
             return ['hits' => $result['hits'], 'pages' => $result['pages'], 'redacted_location' => $key] + $extra;
         } finally {
             $this->removeDir($dir);
+        }
+    }
+
+    /**
+     * OCR can miss the same text twice. Require enough matches to account
+     * for the original extraction, even on a retry or superseding plan.
+     * Other files and the filename may have their own unrelated forms.
+     */
+    private function verifyPdfHits(?array $before, array $forms, array $hits): void
+    {
+        if ($before === null) {
+            throw new \RuntimeException('Cannot verify PDF without the original extraction');
+        }
+        $body = Grounding::normalize((string)($before['contents'] ?? ''));
+        $html = Grounding::normalize((string)Grounding::stripHtml($before['html'] ?? null));
+        foreach ($forms as $form) {
+            $needle = Grounding::normalize($form);
+            if ($needle === '') {
+                continue;
+            }
+            $expected = max(substr_count($body, $needle), substr_count($html, $needle));
+            if ($expected > 0 && (!is_int($hits[$form] ?? null) || $hits[$form] < $expected)) {
+                throw new \RuntimeException('PDF verification failed: fewer matches than in the original extraction');
+            }
         }
     }
 

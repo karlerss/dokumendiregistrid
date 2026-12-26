@@ -2939,12 +2939,12 @@
             "version": "v4.2.1",
             "source": {
                 "type": "git",
-                "url": "https://github.com/mkocansey/bladewind.git",
+                "url": "https://github.com/bladewindui/ui.git",
                 "reference": "18a70cde4883d55273f04c015414228cfaeaaf7b"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/mkocansey/bladewind/zipball/18a70cde4883d55273f04c015414228cfaeaaf7b",
+                "url": "https://api.github.com/repos/bladewindui/ui/zipball/18a70cde4883d55273f04c015414228cfaeaaf7b",
                 "reference": "18a70cde4883d55273f04c015414228cfaeaaf7b",
                 "shasum": ""
             },
@@ -3130,8 +3130,8 @@
                 "tailwindcss"
             ],
             "support": {
-                "issues": "https://github.com/mkocansey/bladewind/issues",
-                "source": "https://github.com/mkocansey/bladewind/tree/v4.2.1"
+                "issues": "https://github.com/bladewindui/ui/issues",
+                "source": "https://github.com/bladewindui/ui/tree/v4.2.1"
             },
             "time": "2026-06-22T01:10:17+00:00"
         },

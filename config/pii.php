@@ -6,10 +6,17 @@
  * Detection and assessment are private. Publication requires an authorized
  * decision and verified results. See config/compliance.php for standing policy.
  */
+$driver = env('AI_DRIVER', 'openai');
+
 return [
 
+    // Choose the model transport explicitly. Never fall back to another provider on failure.
+    'driver' => $driver,
+
     // Model used for extraction. Any model that supports strict JSON schema output.
-    'model' => env('PII_MODEL', env('OPENAI_MODEL', 'gpt-5.4')),
+    'model' => env('PII_MODEL', $driver === 'codex'
+        ? env('CODEX_MODEL', 'gpt-6.3-astra')
+        : env('OPENAI_MODEL', 'gpt-5.4')),
 
     // Character budget per user prompt, including metadata and headings.
     'max_input_chars' => (int)env('PII_MAX_INPUT_CHARS', 250000),

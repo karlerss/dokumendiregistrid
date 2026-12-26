@@ -25,6 +25,10 @@ final class RunDetectors
         $class = self::ACTIONS[$name] ?? throw new \InvalidArgumentException('Unknown detector');
         $settings = [$class::VERSION];
         if ($name === 'llm') {
+            // Keep existing API detector hashes stable when the optional driver is installed.
+            if (config('pii.driver') !== 'openai') {
+                $settings[] = config('pii.driver');
+            }
             $settings[] = [
                 Extractor::PROMPT_VERSION, PromptBuilder::systemPrompt(), Schema::json(),
                 config('pii.model'), config('pii.max_input_chars'), config('pii.max_file_chars'),

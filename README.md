@@ -58,8 +58,8 @@ the search index alone does not reparse files.
 - Python 3 with the [`extract_msg`](https://pypi.org/project/extract-msg/)
   module (required for parsing Outlook `.msg` files).
 - SQLite (default database; FTS5 is used for full-text search).
-- Optional: OpenAI API key or a local Ollama instance, for document
-  summarisation.
+- For model-assisted extraction and summaries, configure the OpenAI API or
+  [Codex CLI](#codex-cli-driver). Offline detectors work without either.
 
 ## Installation
 
@@ -372,6 +372,48 @@ This sends document content to the configured provider. Successful chunk
 responses are reused after interruptions. Grounding and reassessment use
 saved evidence. Limited detectors, missing coverage or unresolved evidence
 require review and cannot authorize assessment-based redaction.
+
+### Codex CLI driver
+
+The default `AI_DRIVER=openai` keeps the existing API calls. To use
+[non-interactive Codex](https://developers.openai.com/codex/noninteractive/)
+for PII model calls and admin summaries, install the CLI on each host that
+runs them. Use a dedicated service account and check `codex login status`
+as that account. The implementation was tested with Codex CLI 0.180.0.
+Set these values in the environment, refresh cached configuration if used
+and restart queue workers.
+
+```dotenv
+AI_DRIVER=codex
+CODEX_BINARY=codex
+CODEX_MODEL=gpt-6.3-astra
+CODEX_TIMEOUT=300
+```
+
+Use an absolute executable path if the service has a limited `PATH`.
+Choose a model available to the CLI login. An explicit `PII_MODEL` takes
+precedence over the driver model. The timeout is in seconds per call.
+Allow enough time for multiple chunks within the 900-second extraction job.
+The admin summary request is synchronous.
+
+Each call runs `codex exec` in a private temporary directory with an
+ephemeral session, a read-only sandbox and user configuration ignored.
+The driver disables shell tools, web search, apps, plugins and subagents.
+It passes document content over standard input and sends it to the model
+under the CLI account. Use only a login approved to process that content.
+The driver checks the schema and requires token counts from the completed
+turn. An invalid reply or CLI failure cannot switch providers or silently
+produce an empty result.
+
+Switching drivers or models makes prior model results ineligible for reuse.
+The existing worker budget counts Codex input and output tokens including
+the CLI's own context. Cached input tokens are already part of the input
+count. For a one-off private check on a host without cached configuration,
+replace 123 with a document ID approved for model processing.
+
+```bash
+AI_DRIVER=codex php artisan pipeline:run 123 --from=detect --to=assess --detector=personal-code,contacts,llm
+```
 
 ### Approval and publication
 

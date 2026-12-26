@@ -7,6 +7,7 @@ use App\Models\Document;
 use App\Models\DocumentDecision;
 use App\Models\DocumentRevision;
 use App\Models\File;
+use App\Models\PipelineTask;
 use App\Models\Signature;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -104,6 +105,11 @@ final class Revisions
 
     private function create(Document $doc, array $metadata, array $files, bool $staged, bool $review): DocumentRevision
     {
+        // The last public projection still needs its URL checks during private staging.
+        PipelineTask::where('document_id', $doc->id)->where('kind', '!=', 'exposure')
+            ->whereIn('status', ['pending', 'retry', 'queued', 'review'])
+            ->update(['status' => 'superseded', 'claim' => null]);
+
         return DocumentRevision::create([
             'document_id' => $doc->id, 'metadata' => $metadata, 'files' => $files,
             'fingerprint' => self::digest([$metadata, $files]), 'staged' => $staged, 'needs_review' => $review,

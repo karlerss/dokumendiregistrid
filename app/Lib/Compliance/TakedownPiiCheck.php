@@ -24,8 +24,8 @@ class TakedownPiiCheck
         $revision = $head ? DocumentRevision::findOrFail($head->current_id) : null;
         $results = $document->piiExtractions()->where('revision_id', $revision?->id)
             ->where('full_run', true)->currentVersion()->whereNull('superseded_at');
-        if ((clone $results)->where('status', PiiExtraction::STATUS_PENDING)->exists()) {
-            return false;
+        if ($pending = (clone $results)->where('status', PiiExtraction::STATUS_PENDING)->first()) {
+            return $pending->requested_by === PiiExtraction::REQUESTED_BY_WORKER;
         }
         $latest = $results->whereIn('status', [PiiExtraction::STATUS_DONE, PiiExtraction::STATUS_TOO_LARGE, PiiExtraction::STATUS_NEEDS_OCR])
             ->latest('id')->first();
@@ -48,8 +48,10 @@ class TakedownPiiCheck
                 return null;
             }
             $row = Extractor::request($document, PiiExtraction::REQUESTED_BY_TAKEDOWN);
-            $row->update(['queued_at' => now()]);
-            ExtractDocumentPii::dispatch($row->id);
+            if (!$row->queued_at) {
+                $row->update(['queued_at' => now()]);
+                ExtractDocumentPii::dispatch($row->id);
+            }
             return $row;
         });
     }

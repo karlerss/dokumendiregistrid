@@ -90,9 +90,12 @@ final class BuildDocumentContent
             }
             // An aggregate conversion can contain a readable heading and omit a
             // scanned body. Newly staged files need coverage for every page.
-            if ($staged && $paged && empty($result['native_inspected'])) {
-                $coverage["body:$id"] = $coverage["body:$id"] === 'failed' ? 'failed' : 'needs_ocr';
-                $complete = false;
+            if ($paged && empty($result['native_inspected'])) {
+                $coverage["native:$id"] = 'uninspected';
+                if ($staged) {
+                    $coverage["body:$id"] = $coverage["body:$id"] === 'failed' ? 'failed' : 'needs_ocr';
+                    $complete = false;
+                }
             }
             foreach ($file->signatures as $sig) {
                 $add("signature:$sig->id", trim("$sig->name $sig->pno $sig->signing_time"), $id);

@@ -6,6 +6,7 @@ use App\Application\Decisions\Authorization;
 use App\Application\Detection\BuildDocumentContent;
 use App\Application\Documents\DocumentLock;
 use App\Application\Documents\Revisions;
+use App\Application\Pipeline\Automation;
 use App\Application\Redaction\VerifyRedaction;
 use App\Domain\Redaction\SurfaceMatcher;
 use App\Lib\Compliance\DecisionException;
@@ -74,6 +75,9 @@ final class PublishRedaction
                             $result->action === Plan::ACTION_KEEP => 'kept',
                             default => 'published',
                         }]);
+                        if (!$result) {
+                            app(Automation::class)->schedule($row->document_id, $row->revision_id, 'file', "file:{$row->id}:{$id}", $row->id, $id);
+                        }
                     }
                     $this->audit($decision, $failed);
                 });

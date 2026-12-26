@@ -4,6 +4,7 @@ namespace App\Lib\Pii;
 
 use App\Application\Documents\DocumentLock;
 use App\Application\Documents\Revisions;
+use App\Application\Pipeline\Automation;
 use App\Application\Pipeline\Workflow;
 use App\Application\Publication\RevertRedaction;
 use App\Application\Redaction\RedactText;
@@ -34,6 +35,10 @@ class Redactor
                     'redaction' => $row->id, 'actor' => 'worker', 'withhold_failed_files' => true,
                 ]);
             } catch (DecisionException $e) {
+                if ($row->decision && !$row->decision->superseded_at) {
+                    app(Automation::class)->escalate($row->document_id, $row->revision_id, 'publication',
+                        "redaction:$row->id", 'blocked');
+                }
                 if (str_starts_with((string)app(Revisions::class)->head($row->document_id)?->transition, "publish:{$row->id}:")) {
                     $row->decision?->update(['outcome' => 'interrupted']);
                     throw new \RuntimeException('Interrupted publication requires review.');

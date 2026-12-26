@@ -6,6 +6,9 @@ use App\Application\Detection\BuildDocumentContent;
 use App\Application\Detection\RunDetectors;
 use App\Application\Documents\DocumentLock;
 use App\Application\Documents\Revisions;
+use App\Application\Parsing\ParseFile;
+use App\Application\Parsing\RunOcr;
+use App\Application\Pipeline\PrepareAnalysis;
 use App\Application\Pipeline\Workflow;
 use App\Models\Document;
 use App\Models\FileParseResult;
@@ -22,7 +25,7 @@ class Extractor
     public static function configuration(): string
     {
         return Revisions::digest([
-            BuildDocumentContent::VERSION,
+            BuildDocumentContent::VERSION, ParseFile::VERSION, ParseFile::options(), RunOcr::VERSION, RunOcr::options(),
             array_map([RunDetectors::class, 'configuration'], RunDetectors::ALL),
         ]);
     }
@@ -36,18 +39,37 @@ class Extractor
 
     public static function selectionQuery(): Builder
     {
-        return Document::query()
-            ->where('visible', true)->whereNull('removed_at')
-            ->whereIn('id', function ($q) {
-                $q->select('document_id')->from('document_remote_states')->whereRaw('personal_data_restriction = 1');
+        return PrepareAnalysis::eligible()
+            ->whereNotExists(function ($q) {
+                $q->selectRaw('1')->from('pipeline_tasks as t')
+                    ->leftJoin('document_heads as h', 'h.document_id', '=', 't.document_id')
+                    ->whereColumn('t.document_id', 'documents.id')->where('t.kind', 'coverage')
+                    ->where('t.configuration', self::configuration())
+                    ->where(fn($q) => $q->whereColumn('t.revision_id', 'h.current_id')
+                        ->orWhere(fn($q) => $q->whereNull('t.revision_id')->whereNull('h.current_id')))
+                    ->where(fn($q) => $q->whereIn('t.status', ['pending', 'queued', 'running', 'retry'])
+                        ->orWhere(fn($q) => $q->where('t.status', 'review')->whereNotExists(function ($newer) {
+                            $newer->selectRaw('1')->from('file_parse_results as f')
+                                ->whereColumn('f.revision_id', 'h.current_id')->whereColumn('f.id', '>', 't.parse_cursor')
+                                ->where(fn($q) => $q->where('f.stage', 'parse')->orWhere('f.status', '!=', 'unsupported'));
+                        })));
             })
             ->whereNotExists(function ($q) {
                 $q->selectRaw('1')->from('pii_extractions as e')
                     ->leftJoin('document_heads as h', 'h.document_id', '=', 'e.document_id')
                     ->whereColumn('e.document_id', 'documents.id')
                     ->whereNull('e.superseded_at')
-                    ->where('e.full_run', true)
-                    ->where(fn($sub) => $sub->whereNull('e.configuration')->orWhere('e.configuration', self::configuration()))
+                    ->where('e.full_run', true)->where('e.page_check_required', false)
+                    // An older matching configuration cannot mask a more recent full result.
+                    ->whereNotExists(fn($q) => $q->selectRaw('1')->from('pii_extractions as newer')
+                        ->whereColumn('newer.document_id', 'e.document_id')->whereColumn('newer.revision_id', 'e.revision_id')
+                        ->whereColumn('newer.id', '>', 'e.id')->where('newer.prompt_version', self::PROMPT_VERSION)
+                        ->whereNull('newer.superseded_at')->where('newer.full_run', true))
+                    ->where('e.status', '!=', PiiExtraction::STATUS_NEEDS_OCR)
+                    ->where(fn($q) => $q->whereNull('e.review_reasons')->orWhereJsonDoesntContain('e.review_reasons', 'incomplete_coverage'))
+                    // A legacy aggregate extraction cannot certify per-page coverage.
+                    ->where(fn($sub) => $sub->where('e.configuration', self::configuration())
+                        ->orWhere(fn($q) => $q->whereNull('e.configuration')->whereIn('e.status', ['pending', 'failed'])))
                     ->whereNotExists(function ($newer) {
                         $newer->selectRaw('1')->from('file_parse_results as f')
                             ->whereColumn('f.revision_id', 'h.current_id')
@@ -69,7 +91,7 @@ class Extractor
     {
         return app(DocumentLock::class)->run($document->id, function () use ($document, $requestedBy) {
             $revision = app(Revisions::class)->current($document);
-            return PiiExtraction::firstOrCreate([
+            $pending = PiiExtraction::firstOrCreate([
                 'document_id' => $document->id, 'revision_id' => $revision->id,
                 'prompt_version' => self::PROMPT_VERSION, 'schema_version' => Schema::VERSION,
                 'status' => PiiExtraction::STATUS_PENDING,
@@ -77,6 +99,10 @@ class Extractor
                 'model' => config('pii.model'), 'requested_by' => $requestedBy,
                 'configuration' => self::configuration(), 'parse_cursor' => self::parseCursor($revision->id),
             ]);
+            if ($requestedBy !== PiiExtraction::REQUESTED_BY_WORKER && $pending->requested_by === PiiExtraction::REQUESTED_BY_WORKER) {
+                $pending->update(['requested_by' => $requestedBy, 'automatic' => false]);
+            }
+            return $pending;
         });
     }
 
@@ -91,11 +117,14 @@ class Extractor
     /** Count requests on the day they ran, including those in an interrupted extraction. */
     public static function tokensUsedToday(): int
     {
+        // Eloquent persists timestamps in the application's timezone.
         $day = now('UTC')->startOfDay();
+        $start = $day->copy()->setTimezone(config('app.timezone'));
+        $end = $day->copy()->addDay()->setTimezone(config('app.timezone'));
         $requests = DB::table('pii_model_requests')->where('requested_by', 'worker')
-            ->where('created_at', '>=', $day)->sum(DB::raw('input_tokens + output_tokens'));
+            ->where('created_at', '>=', $start)->where('created_at', '<', $end)->sum(DB::raw('input_tokens + output_tokens'));
         $legacy = PiiExtraction::whereNull('content_id')->where('requested_by', 'worker')
-            ->where('created_at', '>=', $day)->sum(DB::raw('input_tokens + output_tokens'));
+            ->where('created_at', '>=', $start)->where('created_at', '<', $end)->sum(DB::raw('input_tokens + output_tokens'));
         return (int)$requests + (int)$legacy;
     }
 
@@ -106,7 +135,25 @@ class Extractor
                 return;
             }
             $document = $extraction->document;
+            if ($extraction->automatic && !PrepareAnalysis::eligible()->whereKey($extraction->document_id)->exists()) {
+                $extraction->update([
+                    'status' => PiiExtraction::STATUS_SUPERSEDED, 'superseded_at' => now(), 'finished_at' => now(),
+                ]);
+                return;
+            }
             if (!$document || $document->isRemoved()) {
+                return;
+            }
+            // A worker can die after incrementing attempts and before recording
+            // the outcome. A lost final attempt must not trigger another bill.
+            if ($extraction->attempts >= PiiExtraction::MAX_ATTEMPTS) {
+                $current = app(Revisions::class)->head($document->id)?->current_id;
+                $stale = $extraction->revision_id && $extraction->revision_id !== $current;
+                $extraction->update([
+                    'status' => $stale ? PiiExtraction::STATUS_SUPERSEDED : PiiExtraction::STATUS_FAILED,
+                    'superseded_at' => $stale ? now() : null, 'finished_at' => now(),
+                    'queued_at' => null, 'error' => $stale ? null : 'interrupted',
+                ]);
                 return;
             }
             $extraction->update(['started_at' => now(), 'attempts' => $extraction->attempts + 1, 'error' => null]);
@@ -120,6 +167,12 @@ class Extractor
             } catch (\Throwable $e) {
                 $extraction->refresh();
                 if ($extraction->status !== PiiExtraction::STATUS_PENDING) {
+                    return;
+                }
+                if ($e instanceof \App\Application\Detection\ModelBudgetDeferred) {
+                    $extraction->update([
+                        'queued_at' => null, 'started_at' => null, 'attempts' => $extraction->attempts - 1,
+                    ]);
                     return;
                 }
                 $final = $extraction->attempts >= PiiExtraction::MAX_ATTEMPTS;

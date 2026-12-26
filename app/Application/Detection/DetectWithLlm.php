@@ -5,10 +5,13 @@ namespace App\Application\Detection;
 use App\Domain\Detection\Detector;
 use App\Lib\LLM\AiProvider;
 use App\Lib\LLM\InvalidModelResponse;
+use App\Lib\Pii\Extractor;
 use App\Lib\Pii\PromptBuilder;
 use App\Lib\Pii\Schema;
 use App\Models\DocumentContent;
 use App\Models\PiiDetectorRun;
+use App\Models\PiiExtraction;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /** Requests belong to one immutable content and configuration. Failed attempts are retained. */
@@ -33,34 +36,53 @@ final class DetectWithLlm implements Detector
                 continue;
             }
 
-            $id = DB::table('pii_model_requests')->insertGetId($input + [
-                'document_id' => $content->document_id, 'requested_by' => $actor,
-                'status' => 'running', 'input_chars' => mb_strlen($chunk), 'model' => config('pii.model'),
-                'ranges' => json_encode($ranges[$index], JSON_THROW_ON_ERROR),
-                'created_at' => now(), 'updated_at' => now(),
-            ]);
-            $request = DB::table('pii_model_requests')->where('id', $id);
+            // Only the provider knows the final token count. Serialize worker calls
+            // through the usage write so two documents cannot spend the same balance.
+            $lock = $actor === PiiExtraction::REQUESTED_BY_WORKER ? Cache::lock('pii:worker-model-budget', 1000) : null;
+            if ($lock && !$lock->get()) {
+                throw new ModelBudgetDeferred();
+            }
             try {
-                $result = $this->ai->getJsonWithUsage($system, $chunk, $schema);
-                if (!is_array($result['data']['subjects'] ?? null)) {
-                    throw new InvalidModelResponse($result['input_tokens'], $result['output_tokens']);
+                if ($lock && Extractor::tokensUsedToday() >= (int)config('pii.daily_token_cap')) {
+                    throw new ModelBudgetDeferred();
                 }
-                $request->update([
-                    'status' => 'done', 'response' => json_encode($result['data'], JSON_THROW_ON_ERROR),
-                    'model' => $result['model'] ?: config('pii.model'), 'input_tokens' => $result['input_tokens'],
-                    'output_tokens' => $result['output_tokens'], 'updated_at' => now(),
-                ]);
-                $responses[] = $result['data'];
-            } catch (\Throwable $e) {
-                $request->update([
-                    'status' => 'failed', 'error' => $e::class, 'updated_at' => now(),
-                    'input_tokens' => $e instanceof InvalidModelResponse ? $e->inputTokens : 0,
-                    'output_tokens' => $e instanceof InvalidModelResponse ? $e->outputTokens : 0,
-                ]);
-                throw new \RuntimeException("Model request #$id failed");
+                $responses[] = $this->request($input + [
+                    'document_id' => $content->document_id, 'requested_by' => $actor,
+                    'ranges' => json_encode($ranges[$index], JSON_THROW_ON_ERROR),
+                ], $system, $chunk, $schema);
+            } finally {
+                $lock?->release();
             }
         }
         $run->truncated = $builder->wasTruncated();
         return $responses;
+    }
+
+    private function request(array $input, string $system, string $chunk, array $schema): array
+    {
+        $id = DB::table('pii_model_requests')->insertGetId($input + [
+            'status' => 'running', 'input_chars' => mb_strlen($chunk), 'model' => config('pii.model'),
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $request = DB::table('pii_model_requests')->where('id', $id);
+        try {
+            $result = $this->ai->getJsonWithUsage($system, $chunk, $schema);
+            if (!is_array($result['data']['subjects'] ?? null)) {
+                throw new InvalidModelResponse($result['input_tokens'], $result['output_tokens']);
+            }
+            $request->update([
+                'status' => 'done', 'response' => json_encode($result['data'], JSON_THROW_ON_ERROR),
+                'model' => $result['model'] ?: config('pii.model'), 'input_tokens' => $result['input_tokens'],
+                'output_tokens' => $result['output_tokens'], 'updated_at' => now(),
+            ]);
+            return $result['data'];
+        } catch (\Throwable $e) {
+            $request->update([
+                'status' => 'failed', 'error' => $e::class, 'updated_at' => now(),
+                'input_tokens' => $e instanceof InvalidModelResponse ? $e->inputTokens : 0,
+                'output_tokens' => $e instanceof InvalidModelResponse ? $e->outputTokens : 0,
+            ]);
+            throw new \RuntimeException("Model request #$id failed");
+        }
     }
 }

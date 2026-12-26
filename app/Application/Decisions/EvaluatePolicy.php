@@ -2,6 +2,7 @@
 
 namespace App\Application\Decisions;
 
+use App\Application\Documents\Revisions;
 use App\Lib\Compliance\AutoRedaction;
 use App\Lib\Pii\Assessor;
 use App\Models\Document;
@@ -25,6 +26,12 @@ final class EvaluatePolicy
             return 'A human decision is in effect.';
         }
         if ($authority === 'policy') {
+            if (app(Revisions::class)->head($document->id)?->published_id !== $assessment->revision_id) {
+                return 'A staged replacement requires a human decision.';
+            }
+            if ($assessment->extraction->page_check_required) {
+                return 'Page inspection is required before automatic redaction.';
+            }
             $days = AutoRedaction::days();
             $reviewed = $assessment->isReviewed() && !($executing && $assessment->reviewed_by === AutoRedaction::ACTOR
                 && $assessment->review_action === PiiAssessment::REVIEW_REDACTED);

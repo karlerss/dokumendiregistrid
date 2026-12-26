@@ -411,17 +411,72 @@ and the search index together.
 
 ### Scheduled work and recovery
 
-`pii:enqueue` runs each minute. The automatic policy checks unreviewed HIGH
-and WARN assessments daily after `COMPLIANCE_AUTO_REDACT_AFTER_DAYS` (default
-7, set 0 to disable). Human decisions take precedence on that revision.
-A permanent REMOVE requires explicit approval and retains a tombstone.
+Run the scheduler every minute and keep queue workers running. Use
+`php artisan pii:enqueue --dry-run` to see the next batch without changing
+records or sending content. Check the registered jobs with
+`php artisan schedule:list`.
 
+| Command | Schedule | Work |
+| --- | --- | --- |
+| `pii:enqueue` | Every minute | Select eligible documents, recover pending jobs and catch up missing assessments. |
+| `pipeline:coordinate` | Every minute | Discover previously failed files and dispatch up to 20 due checks, including retries. |
+| `pipeline:recover` | Every 10 minutes | Retry outstanding purges, approved KEEP releases and restores. |
+| `pipeline:notify` | Every 15 minutes | Email the administrator about unresolved or stalled tasks. |
+| `pii:auto-redact` | Daily at 03:30 | Apply the standing policy to eligible published documents. |
+
+**Analysis scope.** By default the scheduler selects visible documents with a
+personal data restriction at the registry, confirmed pending takedowns and
+privately staged replacements. It inspects PDFs and images page by page,
+attempts OCR on missing pages, then runs detection, grounding and assessment.
+A direct request involving a partially readable PDF can trigger a second
+assessment after page repair. Initial public imports keep their existing
+visibility. This workflow does not screen every new import before publication.
+
+A positive `PII_SCAN_FROM_ID` also includes visible public documents with IDs
+at or above that value. Setting it to 1 includes the entire eligible public
+collection. This sends content to the configured model and can create a
+large backlog. Leave it at 0 to keep the default scope. `PII_ENQUEUE_BATCH`
+limits discovery to five documents per minute by default.
+
+**Model usage.** The worker checks `PII_DAILY_TOKEN_CAP` before each uncached
+model request. Set it to 0 to pause routine model calls. The last response
+can take usage above the threshold because the provider reports tokens after
+the call. Deferred jobs resume when budget is available, normally after
+00:00 UTC. Completed chunks are reused. Admin and confirmed takedown
+requests remain exempt from the worker budget.
+
+**Publication.** The standing rule covers unreviewed HIGH and WARN assessments
+after `COMPLIANCE_AUTO_REDACT_AFTER_DAYS` (default 7, set 0 to disable).
+Staged replacements require a reviewer. Human decisions take precedence on
+that revision. A permanent REMOVE requires explicit approval and retains a
+tombstone. A failed file remains withheld while the worker retries just that
+file under the existing decision. It verifies the new copy and checks that
+the decision, original and file list still match. An intentional withholding
+or a newer manual preview prevents automatic release.
+
+The coordinator checks the page, file links and retired public keys after
+publication, file recovery, restoration and removal. An accessible retired
+key, pending purge or inconclusive probe needs follow-up. Configure the
+Cloudflare purge credentials described above. For an immediate read-only
+check, run `php artisan documents:exposure 123`.
+
+**Recovery.** Coverage, assessment, failed-file and exposure checks retry
+after 5 and 30 minutes. After three attempts they go to review. A queue
+claim left unfinished for 70 minutes can be reclaimed. Unsupported input
+and ambiguous evidence can require review immediately. Check the compliance
+monitor at `/haldus/torustik` for status, attempts and document links.
+Configure `ADMIN_EMAIL` and mail delivery for a digest of up to 50 issues
+per run. The digest includes work requiring review and tasks stalled for
+at least two hours. An unchanged issue is marked notified only after a
+successful send. The monitor remains available without email.
+
+After fixing the cause, run `php artisan pipeline:retry 42` with the task ID
+shown in the monitor. This requeues an unresolved coverage, assessment,
+file or exposure check and records the request. The worker revalidates the
+inputs and authorization. Retry a failed extraction on its document page.
 Storage operations have separate recovery records. Retry interrupted manual
-publication with the same redaction ID. Retry interrupted removal on the
-same open review. `pipeline:recover` runs every ten minutes for outstanding
-purges, KEEP releases and restores. Check `documents:exposure` after publication
-or restoration. An accessible retired key, pending purge or inconclusive probe
-requires follow-up. Configure the Cloudflare purge credentials described above.
+publication with the same redaction ID and interrupted removal on the same
+open review.
 
 ## Public access switch
 

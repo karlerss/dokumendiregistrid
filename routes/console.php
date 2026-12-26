@@ -23,3 +23,6 @@ Schedule::command('queue:prune-failed', ['--hours' => 168])->weekly();
 
 // Reconcile storage clean-up and dispatch intents separately from detector scheduling.
 Schedule::command('pipeline:recover')->everyTenMinutes()->withoutOverlapping(70);
+
+Schedule::command('pipeline:coordinate')->everyMinute()->withoutOverlapping(10);
+Schedule::command('pipeline:notify')->everyFifteenMinutes()->withoutOverlapping(30);

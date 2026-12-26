@@ -6,6 +6,7 @@ use App\Application\Assessment\AssessRisk;
 use App\Application\Decisions\Authorization;
 use App\Application\Detection\BuildDocumentContent;
 use App\Application\Detection\GroundFindings;
+use App\Application\Detection\ModelBudgetDeferred;
 use App\Application\Detection\ResolvePendingExtraction;
 use App\Application\Detection\RunDetectors;
 use App\Application\Documents\DocumentLock;
@@ -173,7 +174,7 @@ final class Workflow
                                 }
                                 $targets = $file !== null ? [$file] : (($options['text'] ?? false) ? [null] : [null, ...array_keys($revision->files)]);
                                 $outputs[$stage] = app(Authorization::class)->withPlan($redaction,
-                                    fn(PiiRedaction $checked) => $this->candidates($checked, $stage, $targets, $force));
+                                    fn(PiiRedaction $checked) => $this->candidates($checked, $stage, $targets, $force, $options['retry_task_id'] ?? null));
                                 if ($outputs[$stage]['failed'] && !($options['withhold_failed_files'] ?? false)) {
                                     throw new RuntimeException('Candidate stage failed. See the private report.');
                                 }
@@ -184,7 +185,8 @@ final class Workflow
                         }
                         $result = ['status' => empty($outputs[$stage]['failed']) ? 'done' : 'partial'];
                     } catch (\Throwable $e) {
-                        $result = ['status' => 'failed', 'error' => $e::class];
+                        $result = $e instanceof ModelBudgetDeferred
+                            ? ['status' => 'deferred'] : ['status' => 'failed', 'error' => $e::class];
                         throw $e;
                     } finally {
                         DB::table('pipeline_steps')->where('id', $step)->update($result + [
@@ -196,7 +198,7 @@ final class Workflow
                 $status('done');
                 return $outputs;
             } catch (\Throwable $e) {
-                $status('failed');
+                $status($e instanceof ModelBudgetDeferred ? 'deferred' : 'failed');
                 throw $e;
             }
         });
@@ -208,7 +210,7 @@ final class Workflow
     }
 
     /** Process the remaining files even if one fails. Only an explicit failure can be withheld. */
-    private function candidates(PiiRedaction $row, string $stage, array $targets, bool $force): array
+    private function candidates(PiiRedaction $row, string $stage, array $targets, bool $force, ?int $retryTaskId): array
     {
         $ids = $failed = [];
         $verifier = app(VerifyRedaction::class);
@@ -216,7 +218,7 @@ final class Workflow
             $label = $id ?? 'text';
             try {
                 if ($stage === 'generate') {
-                    $candidate = $id === null ? app(RedactText::class)->run($row, $force) : app(RedactFile::class)->run($row, $id, $force);
+                    $candidate = $id === null ? app(RedactText::class)->run($row, $force) : app(RedactFile::class)->run($row, $id, $force, retryTaskId: $retryTaskId);
                     $ids[$label] = $candidate->id;
                 } else {
                     $report = $verifier->run($row, $id, $force);

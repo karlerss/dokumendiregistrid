@@ -37,11 +37,9 @@ final class FileStage
             $key = Revisions::digest([$input, $revision->fingerprint]);
             $results[$id] = Cache::lock('file-stage:' . $key, 3700)->block(5,
                 function () use ($force, $input, $key, $file, $process, $stage) {
-                    if (!$force) {
-                        $existing = FileParseResult::where('input_key', $key)->latest('id')->first();
-                        if ($existing && $existing->status !== 'failed') {
-                            return $existing;
-                        }
+                    $existing = $force ? null : FileParseResult::where('input_key', $key)->latest('id')->first();
+                    if ($existing && $existing->status !== 'failed') {
+                        return $existing;
                     }
                     $dir = storage_path('temp/private_' . Str::random(32));
                     $fs = new Filesystem();
@@ -54,10 +52,15 @@ final class FileStage
                             throw new RuntimeException('Unable to stage original.');
                         }
                         unset($bytes);
-                        $result = $process($path, $file);
+                        $result = $process($path, $file, $existing);
                     } catch (Throwable $e) {
                         // Converter output and exception messages may contain private text.
                         $result = ['status' => 'failed', 'diagnostics' => ['error' => $e::class]];
+                        if ($stage === 'parse' && $existing?->pages) {
+                            // A storage outage while retrying native pages
+                            // cannot invalidate the other pages already read.
+                            $result['pages'] = $existing->pages;
+                        }
                     } finally {
                         $fs->deleteDirectory($dir);
                     }

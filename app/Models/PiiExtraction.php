@@ -29,6 +29,8 @@ class PiiExtraction extends Model
     protected $guarded = [];
 
     protected $casts = [
+        'automatic' => 'boolean',
+        'page_check_required' => 'boolean',
         'flags' => 'array',
         'detector_ids' => 'array',
         'review_reasons' => 'array',

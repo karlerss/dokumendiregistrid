@@ -2,6 +2,7 @@
 
 namespace App\Lib\Compliance;
 
+use App\Application\Pipeline\Automation;
 use App\Application\Publication\StorageJournal;
 use App\Lib\CdnPurge;
 use App\Models\DocumentRevision;
@@ -118,7 +119,7 @@ class Remover
             $journal->discard($document->id, null, $transition, $key);
         }
 
-        DB::transaction(function () use ($files, $public, $log, $document, $item, $closeReview) {
+        DB::transaction(function () use ($files, $public, $log, $document, $item, $closeReview, $transition) {
             foreach ($files as $file) {
                 if (!$file->parent_id || !$files->contains('id', $file->parent_id)) {
                     $log('file_deleted', ['file_id' => $file->id, 'objects' => $this->objectsOf($file, recursive: true)]);
@@ -133,7 +134,7 @@ class Remover
             }
             Signature::whereIn('file_id', $files->modelKeys())->delete();
             File::where('document_id', $document->id)->delete();
-            foreach (['pipeline_runs', 'document_decisions', 'document_heads', 'document_revisions'] as $table) {
+            foreach (['pipeline_tasks', 'pipeline_runs', 'document_decisions', 'document_heads', 'document_revisions'] as $table) {
                 DB::table($table)->where('document_id', $document->id)->delete();
             }
             DB::table('publication_operations')->where('document_id', $document->id)->where('operation', '!=', 'purge')->delete();
@@ -179,6 +180,7 @@ class Remover
                 $log('status_changes_acknowledged', ['ids' => $changes]);
             }
             $closeReview();
+            app(Automation::class)->schedule($document->id, null, 'exposure', $transition);
         });
     }
 

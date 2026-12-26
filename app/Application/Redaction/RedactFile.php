@@ -23,7 +23,7 @@ final class RedactFile
         private SpreadsheetRedactor $sheets,
     ) {}
 
-    public function run(PiiRedaction $redaction, int $fileId, bool $force = false): RedactionFile
+    public function run(PiiRedaction $redaction, int $fileId, bool $force = false, ?int $retryTaskId = null): RedactionFile
     {
         return $this->candidates->generate($redaction, $fileId, $force, function (string $action) use ($redaction, $fileId) {
             if (in_array($action, [Plan::ACTION_KEEP, Plan::ACTION_WITHHOLD], true)) {
@@ -74,6 +74,6 @@ final class RedactFile
 
                 return [$candidate, $result + $extra, null];
             });
-        });
+        }, $retryTaskId);
     }
 }

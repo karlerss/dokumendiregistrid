@@ -30,10 +30,18 @@ final class ParseInventory
         $parse = $parses->first(fn ($row) => $row->version === ParseFile::VERSION && $row->options === ParseFile::options());
         $stale = !$parse && $parses->isNotEmpty();
         $native = $parse?->pages ?? [];
+        ksort($native);
+        foreach ($native as $number => $page) {
+            if ($page['status'] === 'ok' && trim($page['text']) === '') {
+                $native[$number]['status'] = 'needs_ocr';
+            }
+        }
         $pages = $native;
-        $count = count($pages);
+        $count = $parse?->diagnostics['page_count'] ?? count($pages);
+        $nativeFailures = array_keys(array_filter($native, fn ($page) => $page['status'] === 'failed'));
         $ids = $parse ? [$parse->id] : [];
         $ocr = [];
+        $failedRequests = [];
         $failure = false;
         foreach ($rows->where('stage', 'ocr') as $result) {
             if ($result->version !== RunOcr::VERSION
@@ -41,15 +49,25 @@ final class ParseInventory
                 continue;
             }
             if (!$result->pages) {
-                if (!$ocr) {
+                if (!$native && !$ocr) {
                     $failure = true;
                     $ids[] = $result->id;
+                }
+                // A failed process has no output pages. Pin the failure to its
+                // requested pages until each has a newer result.
+                foreach ($result->options['pages'] ?: array_keys($native) as $number) {
+                    if (isset($native[$number]) && !isset($ocr[$number])) {
+                        $failedRequests[$number] ??= $result->id;
+                    }
                 }
                 continue;
             }
             foreach (array_diff_key($result->pages, $ocr) as $number => $page) {
                 $count = max($count, $result->diagnostics['page_count']);
                 $ocr[$number] = $result->id;
+                if ($page['status'] === 'ok' && trim($page['text']) === '') {
+                    $page['status'] = 'empty';
+                }
                 $original = $native[$number]['text'] ?? '';
                 if (trim($original) !== '' && !str_contains(Grounding::normalize($page['text']), Grounding::normalize($original))) {
                     // OCR can omit embedded text. Retain the native source too.
@@ -58,6 +76,10 @@ final class ParseInventory
                 }
                 $pages[$number] = $page;
             }
+        }
+        foreach ($failedRequests as $number => $id) {
+            $pages[$number]['status'] = 'failed';
+            $ids[] = $id;
         }
         for ($number = 1; $number <= $count; $number++) {
             $pages[$number] ??= ['text' => '', 'status' => 'needs_ocr', 'words' => []];
@@ -78,7 +100,9 @@ final class ParseInventory
             'id' => $ids ? max($ids) : $rows->first()->id, 'result_ids' => $ids,
             'contents' => $parse?->contents, 'html' => $parse?->html, 'pages' => $pages,
             'signatures' => $parse?->signatures ?? [], 'status' => $status,
-            'native_inspected' => $count > 0 && count($native) === $count,
+            'tree_mismatch' => $parse?->diagnostics['tree_mismatch'] ?? false,
+            'native_failures' => $nativeFailures,
+            'native_inspected' => $count > 0 && !$nativeFailures && array_keys($native) === range(1, $count),
             'complete' => in_array($status, ['ok', 'fallback'], true),
         ];
     }

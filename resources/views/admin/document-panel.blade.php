@@ -206,6 +206,7 @@
     <section class="border border-gray-300 rounded p-4" id="isikuandmed">
         <div class="flex items-center gap-2 mb-2">
             <h2 class="text-lg font-bold">Isikuandmed</h2>
+            <a class="text-sm underline text-blue-700" href="{{ route('pipeline.index', ['document' => $document->id, 'state' => 'all']) }}">Töötlemise ülevaade</a>
             @if($assessment)
                 <x-bladewind.tag :label="$assessment->bandLabel()" :color="$assessment->bandColor()"/>
                 <span>{{ $assessment->recommendationLabel() }}</span>

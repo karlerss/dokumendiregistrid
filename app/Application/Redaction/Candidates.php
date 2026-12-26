@@ -38,9 +38,9 @@ final class Candidates
         return $candidate && $candidate->input_hash === $this->key($row, $fileId) ? $candidate : null;
     }
 
-    public function generate(PiiRedaction $row, ?int $fileId, bool $force, callable $build): RedactionFile
+    public function generate(PiiRedaction $row, ?int $fileId, bool $force, callable $build, ?int $retryTaskId = null): RedactionFile
     {
-        return $this->lock->run($row->document_id, function () use ($row, $fileId, $force, $build) {
+        return $this->lock->run($row->document_id, function () use ($row, $fileId, $force, $build, $retryTaskId) {
             app(\App\Application\Documents\Revisions::class)->assertIdle($row->document_id);
             $existing = $this->current($row, $fileId);
             if (!$force && $existing?->status === 'generated' && $existing->verifications()->latest('id')->first()?->passed !== false) {
@@ -52,7 +52,11 @@ final class Candidates
                 }
             }
 
+            // Persist provenance before conversion. A retry may resume its own
+            // unfinished work but must never promote an operator's preview.
+            $provenance = $retryTaskId === null ? [] : ['retry_task_id' => $retryTaskId];
             $candidate = RedactionFile::create([
+                'details' => $provenance,
                 'redaction_id' => $row->id, 'file_id' => $fileId,
                 'input_hash' => $this->key($row, $fileId), 'status' => 'running',
                 'action' => $fileId === null ? 'TEXT' : $row->plan['files'][$fileId]['action'],
@@ -65,7 +69,7 @@ final class Candidates
                 }
                 $candidate->update([
                     'candidate_hash' => hash('sha256', $bytes ?? json_encode($text ?? $candidate->action, JSON_THROW_ON_ERROR)),
-                    'text' => $text, 'details' => $details, 'status' => 'generated',
+                    'text' => $text, 'details' => $provenance + $details, 'status' => 'generated',
                 ]);
                 return $candidate;
             } catch (\Throwable $e) {

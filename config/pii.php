@@ -22,6 +22,9 @@ return [
     // Admin-requested extractions are not counted against it. ~100 documents.
     'daily_token_cap' => (int)env('PII_DAILY_TOKEN_CAP', 2000000),
 
+    // Optionally include all visible public imports starting at this document ID.
+    'scan_from_id' => (int)env('PII_SCAN_FROM_ID', 0),
+
     // Automatic extractions dispatched per pii:enqueue run (once a minute).
     'enqueue_batch' => (int)env('PII_ENQUEUE_BATCH', 5),
 

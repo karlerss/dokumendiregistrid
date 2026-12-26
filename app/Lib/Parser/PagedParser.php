@@ -7,15 +7,23 @@ use App\Domain\Parsing\PageReader;
 
 final class PagedParser extends BaseParser
 {
-    public function tree(): Attachment
+    /** A retry may reuse native evidence from the same revision, version and options. */
+    public function tree(array $previous = []): Attachment
     {
+        $failed = array_keys(array_filter($previous, fn (array $page) => $page['status'] === 'failed'));
         try {
-            $result = app(PageReader::class)->read($this->path);
+            $result = app(PageReader::class)->read($this->path, $failed);
+            if ($failed && $result['count'] !== count($previous)) {
+                throw new \RuntimeException('Page count changed during inspection.');
+            }
         } catch (\Throwable) {
             // An uninspectable child must not lose the rest of the container.
-            return $this->attachment(status: 'failed', diagnostics: ['native_page_inspection_failed']);
+            return new Attachment(
+                basename($this->path), file_get_contents($this->path), self::class,
+                status: 'failed', diagnostics: ['native_page_inspection_failed'], pages: $previous,
+            );
         }
-        $pages = $result['pages'];
+        $pages = array_replace($previous, $result['pages']);
         $statuses = array_column($pages, 'status');
         return new Attachment(
             basename($this->path), file_get_contents($this->path), self::class,

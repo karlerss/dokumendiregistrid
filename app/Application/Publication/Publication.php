@@ -3,6 +3,7 @@
 namespace App\Application\Publication;
 
 use App\Application\Documents\Revisions;
+use App\Application\Pipeline\Automation;
 use App\Infrastructure\Redaction\PrivateCandidates;
 use App\Lib\Compliance\DecisionException;
 use App\Lib\Pii\RedactionPlanner as Plan;
@@ -10,6 +11,7 @@ use App\Models\Document;
 use App\Models\DocumentRevision;
 use App\Models\DocumentStatusChange;
 use App\Models\File;
+use App\Models\PipelineTask;
 use App\Models\PiiRedaction;
 use App\Models\RedactionFile;
 use App\Models\Signature;
@@ -69,13 +71,7 @@ final class Publication
         foreach ($revision->files as $id => $file) {
             $candidate = $results[$id] ?? null;
             if ($candidate?->candidate_location) {
-                if (!$candidate->public_location) {
-                    $name = pathinfo(basename($text['files'][$id]['name']), PATHINFO_FILENAME) ?: 'file';
-                    $ext = $candidate->action === Plan::ACTION_REWRITE_TEXT ? 'txt' : 'pdf';
-                    $candidate->update(['public_location' => Str::random(32).'/'.$name.'.'.$ext]);
-                }
-                $this->journal->write($doc->id, $redactionId, $transition, 'promote', $candidate->public_location, $this->candidates->read($candidate));
-                $links[$id]['redacted_location'] = $candidate->public_location;
+                $links[$id]['redacted_location'] = $this->promote($candidate, $doc->id, $transition, $text['files'][$id]['name']);
             } elseif (!$links[$id]['original_withheld'] && (!isset($live[$id]) || $live[$id]->original_withheld)) {
                 $this->journal->write($doc->id, $redactionId, $transition, $restore ? 'restore' : 'promote',
                     $file['location'], $this->revisions->original($file));
@@ -86,7 +82,7 @@ final class Publication
             $this->journal->withdraw($doc->id, $redactionId, $transition, $key);
         }
 
-        DB::transaction(function () use ($doc, $revision, $links, $text, $live, $plan, $commit, $published, $restore, $row) {
+        DB::transaction(function () use ($doc, $revision, $links, $text, $live, $plan, $commit, $published, $restore, $row, $transition) {
             // A recheck release applies once. A later restriction or a retry must not unhide a page.
             if (!$restore && $published->id !== $revision->id && !empty($revision->metadata['unhide_after_review'])
                 && (!$row || $row->decision?->authority === 'human')
@@ -114,7 +110,41 @@ final class Publication
             $doc->ftsIndexSingle();
             $commit();
             $this->revisions->published($revision);
+            PipelineTask::where('document_id', $doc->id)->where('revision_id', $revision->id)
+                ->where('kind', 'publication')->where('status', 'review')->update(['status' => 'done']);
+            app(Automation::class)->schedule($doc->id, $revision->id, 'exposure', $transition, $restore ? null : $row?->id);
         }, 3);
+    }
+
+    /** Publish only this recovered attachment. Other private candidates remain private. */
+    public function recoverFile(PiiRedaction $row, File $file, RedactionFile $candidate, callable $commit): void
+    {
+        $revision = $row->revision;
+        $transition = "file:{$row->id}:{$file->id}:{$candidate->id}";
+        $this->revisions->assertIdle($row->document_id, $transition);
+        $this->revisions->original($revision->files[$file->id]);
+        DB::table('document_heads')->where('document_id', $row->document_id)->update(['transition' => $transition]);
+        $destination = $this->promote($candidate, $row->document_id, $transition, $file->name);
+
+        DB::transaction(function () use ($row, $file, $candidate, $destination, $revision, $transition, $commit) {
+            $file->update(['redacted_location' => $destination]);
+            $candidate->update(['publication_status' => 'published']);
+            $commit();
+            $this->revisions->published($revision);
+            app(Automation::class)->schedule($row->document_id, $revision->id, 'exposure', $transition, $row->id);
+        }, 3);
+    }
+
+    private function promote(RedactionFile $candidate, int $documentId, string $transition, string $name): string
+    {
+        if (!$candidate->public_location) {
+            $base = pathinfo(basename($name), PATHINFO_FILENAME) ?: 'file';
+            $ext = $candidate->action === Plan::ACTION_REWRITE_TEXT ? 'txt' : 'pdf';
+            $candidate->update(['public_location' => Str::random(32).'/'.$base.'.'.$ext]);
+        }
+        $this->journal->write($documentId, $candidate->redaction_id, $transition, 'promote', $candidate->public_location, $this->candidates->read($candidate));
+
+        return $candidate->public_location;
     }
 
     public static function originalText(DocumentRevision $revision): array

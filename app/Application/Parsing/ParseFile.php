@@ -4,6 +4,7 @@ namespace App\Application\Parsing;
 
 use App\Domain\Parsing\Attachment;
 use App\Lib\Parser\FileParser;
+use App\Lib\Parser\PagedParser;
 use App\Models\DocumentRevision;
 use App\Models\FileParseResult;
 
@@ -31,8 +32,9 @@ final class ParseFile
     public function run(DocumentRevision $revision, ?int $fileId = null, bool $force = false): array
     {
         return $this->stage->run($revision, $fileId, $force, 'parse', self::VERSION, self::options(),
-            static function (string $path, array $file) use ($revision): array {
-                $tree = FileParser::forPath($path, standalone: true)->tree();
+            static function (string $path, array $file, ?FileParseResult $previous) use ($revision): array {
+                $parser = FileParser::forPath($path, standalone: true);
+                $tree = $parser instanceof PagedParser ? $parser->tree($previous?->pages ?? []) : $parser->tree();
                 $attachments = array_map(fn (Attachment $child) => $child->evidence(), $tree->children);
                 $diagnostics = $tree->diagnostics;
                 // New or missing children require revision review before automated decisions.

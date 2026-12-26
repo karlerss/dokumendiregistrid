@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Application\Pipeline\Automation;
 use App\Application\Publication\PublishRedaction;
 use App\Application\Publication\StorageJournal;
 use App\Jobs\RevertRedaction;
@@ -38,6 +39,8 @@ final class RecoverPublications extends Command
                 $publisher->keep($decision);
             } catch (\Throwable $e) {
                 $decision->touch();
+                app(Automation::class)->escalate($decision->document_id, $decision->revision_id, 'publication',
+                    "keep:$decision->id", 'interrupted');
                 $this->error("Decision #{$decision->id} requires follow-up (".class_basename($e).').');
                 $failed++;
             }

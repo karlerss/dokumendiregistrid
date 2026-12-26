@@ -4,6 +4,7 @@ use App\Http\Controllers\DocumentAdminController;
 use App\Http\Controllers\FileSessionController;
 use App\Http\Controllers\MainController;
 use App\Http\Controllers\PiiController;
+use App\Http\Controllers\PipelineMonitorController;
 use App\Http\Controllers\PortalAccessController;
 use App\Http\Controllers\RecheckController;
 use App\Http\Controllers\SessionController;
@@ -33,6 +34,7 @@ Route::middleware('can:view-compliance')->group(function () {
     Route::get('/haldus/eemaldamistaotlused/{takedownRequest}', [TakedownController::class, 'show'])->name('takedowns.show');
 
     Route::get('/haldus/kontroll', [RecheckController::class, 'index'])->name('recheck.index');
+    Route::get('/haldus/torustik', PipelineMonitorController::class)->name('pipeline.index');
 
     Route::get('/haldus/isikuandmed', [PiiController::class, 'index'])->name('pii.index');
     Route::get('/haldus/isikuandmed/{document}', [PiiController::class, 'show'])->name('pii.show');

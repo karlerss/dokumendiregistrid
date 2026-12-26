@@ -58,7 +58,7 @@ final class RunDetectors
                         $run->save();
                     });
                 } catch (\Throwable $e) {
-                    $run->status = 'failed';
+                    $run->status = $e instanceof ModelBudgetDeferred ? 'deferred' : 'failed';
                     $run->save();
                     throw $e;
                 }

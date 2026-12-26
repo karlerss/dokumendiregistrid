@@ -74,6 +74,7 @@ final class GroundFindings
                     'finished_at' => now(), 'detector_ids' => $ids, 'model' => $requests->first()?->model ?? 'offline',
                     'configuration' => Extractor::configuration(), 'parse_cursor' => Extractor::parseCursor($content->revision_id),
                     'full_run' => !in_array('limited_detectors', $reasons, true),
+                    'page_check_required' => in_array('uninspected', $content->coverage, true),
                     'chunks' => $requests->count(), 'input_chars' => $requests->sum('input_chars'),
                     'input_tokens' => $requests->sum('input_tokens'), 'output_tokens' => $requests->sum('output_tokens'),
                     'matter' => $document['matter'] ?? null, 'summary' => $document['summary'] ?? null,

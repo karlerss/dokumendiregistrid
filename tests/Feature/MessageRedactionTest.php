@@ -51,7 +51,7 @@ class MessageRedactionTest extends TestCase
             public function redact(string $inputPath, string $outputPath, array $forms): array
             {
                 copy($inputPath, $outputPath);
-                return ['hits' => array_fill_keys($forms, 0), 'pages' => 1];
+                return ['hits' => array_fill_keys($forms, 1), 'pages' => 1];
             }
 
             public function convertToPdf(string $inputPath, string $outputDir): string

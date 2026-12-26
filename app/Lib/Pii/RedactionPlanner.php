@@ -2,7 +2,6 @@
 
 namespace App\Lib\Pii;
 
-use App\Lib\Parser\DoclingParser;
 use App\Models\Document;
 use App\Models\File;
 use App\Models\PiiAssessment;
@@ -259,7 +258,6 @@ class RedactionPlanner
                 }
             }
             $ext = $file->getExtension();
-            $hasText = mb_strlen(trim((string)$file->contents)) >= PromptBuilder::MIN_FILE_CHARS;
 
             if ($file->isImage()) {
                 $actions[(string)$file->id] = ['name' => $file->name, 'action' => self::ACTION_WITHHOLD, 'reason' => 'pilt: sisu ei saa kontrollida'];
@@ -270,9 +268,7 @@ class RedactionPlanner
                 continue;
             }
             $actions[(string)$file->id] = match (true) {
-                $ext === 'pdf' && $file->parsed_with === DoclingParser::OCR => ['name' => $file->name, 'action' => self::ACTION_WITHHOLD, 'reason' => 'PDF sisaldab pildilt tuvastatud teksti'],
-                $ext === 'pdf' && $hasText => ['name' => $file->name, 'action' => self::ACTION_REDACT_PDF, 'reason' => 'PDF tekstikihiga'],
-                $ext === 'pdf' => ['name' => $file->name, 'action' => self::ACTION_WITHHOLD, 'reason' => 'PDF ilma tekstikihita'],
+                $ext === 'pdf' => ['name' => $file->name, 'action' => self::ACTION_REDACT_PDF, 'reason' => 'PDF redigeeritakse ja kontrollitakse, vajadusel tekstituvastusega'],
                 in_array($ext, self::CONVERTIBLE, true) => ['name' => $file->name, 'action' => self::ACTION_CONVERT_AND_REDACT, 'reason' => 'teisendatakse PDF-iks ja redigeeritakse'],
                 MessageRenderer::renderable($file) => ['name' => $file->name, 'action' => self::ACTION_RENDER_AND_REDACT, 'reason' => 'kiri/veebileht esitatakse redigeeritud PDF-ina'],
                 $ext === 'txt' => ['name' => $file->name, 'action' => self::ACTION_REWRITE_TEXT, 'reason' => 'tekstifail kirjutatakse redigeerituna uuesti'],

@@ -12,8 +12,9 @@
 #
 #   * * * * * cd /var/www/dokumendiregistrid && /usr/bin/php artisan schedule:run >> /dev/null 2>&1
 #
-# PDF redaction needs `pip3 install pymupdf`; office conversion needs
-# LibreOffice (`soffice`). Adjust User, WorkingDirectory and paths.
+# Install deploy/redaction-requirements.txt in the PII_PYTHON environment.
+# The worker needs Tesseract language data (est + eng by default) and
+# LibreOffice for Office conversion. Adjust User, WorkingDirectory and paths.
 
 [Unit]
 Description=dokumendiregistrid.karlerss.com queue worker

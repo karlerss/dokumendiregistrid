@@ -102,7 +102,7 @@ loopback. Keep the service private because it receives document bytes.
 The PHP process still needs `python3 -m extract_msg` for Outlook attachments.
 
 The defaults in `.env.example` enable local conversion and OCR. Set
-`DOCLING_URL=` to bypass Docling, `DOCLING_OCR=false` to disable recognition,
+`DOCLING_URL=` to bypass Docling, `DOCLING_OCR=false` to disable ingestion OCR,
 or `DOCLING_OCR_LANGUAGES=est,eng` to select installed Tesseract language
 codes. `DOCLING_TIMEOUT` is the HTTP timeout in seconds per attachment.
 If increasing it, also raise the server's `DOCLING_SERVE_MAX_SYNC_WAIT`
@@ -318,9 +318,19 @@ in `pii_plan.md`.
   `.eml`/`.msg`/`.html` are rebuilt as sanitised HTML (headers and body, no
   scripts, images or links), replaced, verified and rendered to PDF with
   dompdf (`App\Lib\Pii\MessageRenderer`) before the PyMuPDF pass. Images and
-  signed containers are withheld. A touched PDF with OCR text is also
-  withheld because a text-layer edit could leave the original pixels visible.
-  Fully revertible.
+  signed containers are withheld. Fully revertible.
+
+Every affected PDF gets a redaction attempt, including short, scanned and
+mixed PDFs. The worker searches embedded text and uses Tesseract on pages
+with images or no readable text. PyMuPDF removes matching glyphs and
+image pixels. The worker reopens the saved PDF, checks its text and runs
+fresh OCR on the scanned pages. It also checks the number of matches
+against that file's original text and HTML. A name found only in the
+filename or another attachment does not require a match in the PDF body.
+
+Only verified copies are published. If verification fails or cannot finish,
+the original stays private and the file step can be retried. OCR can miss
+text, especially in poor scans. Review sensitive copies visually.
 
 Nothing is hidden or redacted automatically; the source registry, the model
 and takedown requesters never affect visibility directly.
@@ -329,7 +339,15 @@ Runtime pieces:
 
 - `php artisan schedule:run` every minute (cron) → `pii:enqueue` dispatches jobs.
 - `deploy/docregistries-queue.service` runs `queue:work database`.
-- `pip3 install pymupdf`; LibreOffice for office → PDF conversion.
+- Install `python3 -m pip install -r deploy/redaction-requirements.txt` in
+  the queue worker's Python environment (`PII_PYTHON`, default `python3`).
+  Install Tesseract and the languages in `DOCLING_OCR_LANGUAGES` on that
+  host too. If auto-discovery fails, set `TESSDATA_PREFIX` in the worker's
+  environment to the directory containing the trained data. Verification
+  runs locally even when ingestion OCR or Docling Serve is disabled.
+- Verify the worker environment with
+  `python3 -m unittest discover -s tests/Integration -p test_pdf_redaction.py -v`.
+  Office conversion also requires LibreOffice.
 - `.env`: `OPENAI_MODEL`, `PII_DAILY_TOKEN_CAP`, `R2_PRIVATE_BUCKET`; the R2
   API token must have access to both buckets.
 

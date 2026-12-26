@@ -13,9 +13,10 @@ class PyMuPdfRedactor implements PdfRedactor
     public function redact(string $inputPath, string $outputPath, array $forms): array
     {
         $formsFile = $outputPath . '.forms.json';
-        file_put_contents($formsFile, json_encode(array_values($forms), JSON_UNESCAPED_UNICODE));
+        file_put_contents($formsFile, json_encode(array_values($forms), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
         try {
-            $result = Process::timeout(300)->run([
+            $languages = array_map('trim', config('services.docling.ocr_languages'));
+            $result = Process::timeout(300)->env(['PII_OCR_LANGUAGES' => implode('+', $languages)])->run([
                 config('pii.python'), __DIR__ . '/bin/redact_pdf.py', $inputPath, $outputPath, $formsFile,
             ]);
         } finally {
@@ -25,10 +26,11 @@ class PyMuPdfRedactor implements PdfRedactor
             throw new \RuntimeException('redact_pdf.py failed: ' . trim($result->errorOutput() ?: $result->output()));
         }
         $out = json_decode($result->output(), true);
-        if (!is_array($out) || !isset($out['hits'])) {
-            throw new \RuntimeException('redact_pdf.py returned unexpected output: ' . mb_substr($result->output(), 0, 300));
+        if (($out['verified'] ?? false) !== true || !is_array($out['hits'] ?? null)
+            || ($out['pages'] ?? 0) < 1 || !is_file($outputPath) || !filesize($outputPath)) {
+            throw new \RuntimeException('redact_pdf.py did not return a verified PDF');
         }
-        return ['hits' => $out['hits'], 'pages' => (int)($out['pages'] ?? 0)];
+        return ['hits' => $out['hits'], 'pages' => (int)$out['pages']];
     }
 
     public function convertToPdf(string $inputPath, string $outputDir): string

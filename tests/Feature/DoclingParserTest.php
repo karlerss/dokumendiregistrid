@@ -73,7 +73,7 @@ class DoclingParserTest extends TestCase
 
         $doc = (new Document())->setRelation('files', File::all());
         $actions = (new RedactionPlanner())->planFromStrings($doc, ['Mari Maasikas'])['files'];
-        $this->assertSame(RedactionPlanner::ACTION_WITHHOLD, $actions[$scan->id]['action']);
+        $this->assertSame(RedactionPlanner::ACTION_REDACT_PDF, $actions[$scan->id]['action']);
         $this->assertSame(RedactionPlanner::ACTION_REDACT_PDF, $actions[$pdf->id]['action']);
     }
 

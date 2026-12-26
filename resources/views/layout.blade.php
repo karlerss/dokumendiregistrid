@@ -11,7 +11,7 @@
     @vite('resources/css/app.css')
     <title>@yield('title')</title>
     <meta name="description" content="@yield('description')">
-    @if(session('is_admin') === true && !app(\App\Support\PortalAccess::class)->isOpen())
+    @if(auth()->user()?->can('access-portal') && !app(\App\Support\PortalAccess::class)->isOpen())
         <script>
             // Keep both session cookies host-only. Previews wait for the file host
             // to set its own HttpOnly cookie before loading any protected bytes.
@@ -43,15 +43,25 @@
                                 href="/projektist">Projektist</a></li>
             <li class="py-4"><a class="{{request()->is('api/*') || request()->is('api') ? 'font-bold': ''}}"
                                 href="/api/docs">API</a></li>
-            @if(session('is_admin'))
+            @can('manage-portal')
                 <li class="py-4"><a class="font-bold underline" href="{{ route('portal.access') }}">Juurdepääs · {{ app(\App\Support\PortalAccess::class)->isOpen() ? 'avatud' : 'suletud' }}</a></li>
+            @endcan
+            @can('view-compliance')
                 <li class="py-4"><a class="{{request()->is('haldus/eemaldamistaotlused*') ? 'font-bold': ''}}"
                                     href="{{ route('takedowns.index') }}">Taotlused</a></li>
                 <li class="py-4"><a class="{{request()->is('haldus/kontroll*') ? 'font-bold': ''}}"
                                     href="{{ route('recheck.index') }}">Kontroll</a></li>
                 <li class="py-4"><a class="{{request()->is('haldus/isikuandmed*') ? 'font-bold': ''}}"
                                     href="{{ route('pii.index') }}">Isikuandmed</a></li>
-            @endif
+            @endcan
+            @auth
+                <li class="py-4">
+                    <form action="{{ route('logout') }}" method="post">
+                        @csrf
+                        <button type="submit">Logi välja</button>
+                    </form>
+                </li>
+            @endauth
             <li class="py-4 ml-auto">
                 <a href="https://github.com/karlerss/dokumendiregistrid" target="_blank" rel="noopener noreferrer"
                    class="flex items-center gap-2" title="GitHub">

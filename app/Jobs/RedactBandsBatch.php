@@ -22,23 +22,33 @@ class RedactBandsBatch implements ShouldQueue
     public int $tries = 1;
     public int $timeout = 3600;
 
+    // Jobs queued before named accounts were introduced have no actor field.
+    public string $actor = BatchRedaction::ACTOR;
+
     /**
      * @param string[] $bands
      * @param int[]|null $documentIds the filtered list instead of whole bands
      */
-    public function __construct(public array $bands, public string $reason, public ?string $reference = null, public ?array $documentIds = null)
+    public function __construct(
+        public array $bands,
+        public string $reason,
+        public ?string $reference = null,
+        public ?array $documentIds = null,
+        string $actor = BatchRedaction::ACTOR,
+    )
     {
+        $this->actor = $actor;
     }
 
     public function handle(BatchRedaction $batch): void
     {
         $result = $this->documentIds !== null
-            ? $batch->runForDocuments($this->documentIds, $this->reason, $this->reference, apply: true)
-            : $batch->run($this->bands, $this->reason, $this->reference, apply: true);
+            ? $batch->runForDocuments($this->documentIds, $this->reason, $this->reference, apply: true, actor: $this->actor)
+            : $batch->run($this->bands, $this->reason, $this->reference, apply: true, actor: $this->actor);
 
         ComplianceAction::create([
             'effect' => 'batch_redaction_completed',
-            'actor' => BatchRedaction::ACTOR,
+            'actor' => $this->actor,
             'result' => ['bands' => $this->bands, 'reason' => $this->reason, 'reference' => $this->reference]
                 + ($this->documentIds !== null ? ['documents' => count($this->documentIds)] : []) + $result['counts'],
         ]);

@@ -52,18 +52,20 @@
                         <span class="text-yellow-700">{{ number_format($bandCounts->warn ?? 0) }} hoiatus</span> ·
                         {{ number_format($bandCounts->info ?? 0) }} info
                     </div>
-                    @if(($bandCounts->high ?? 0) + ($bandCounts->warn ?? 0) > 0)
-                        <form method="post" action="{{ route('pii.redactAll') }}" class="mt-3 text-sm"
-                              onsubmit="return confirm('Redigeerida kõik valitud tasemega läbivaatamata dokumendid hinnangu plaani järgi? Iga dokument saab oma otsuse selle põhjusega; failid asendatakse redigeeritud koopiatega või võetakse maha.')">
-                            @csrf
-                            <div class="flex gap-3 mb-2">
-                                <label><input type="checkbox" name="bands[]" value="HIGH" checked> kõrge ({{ number_format($bandCounts->high ?? 0) }})</label>
-                                <label><input type="checkbox" name="bands[]" value="WARN" checked> hoiatus ({{ number_format($bandCounts->warn ?? 0) }})</label>
-                            </div>
-                            <input name="reason" required class="w-full border rounded p-1 mb-2" value="{{ \App\Lib\Compliance\BatchRedaction::DEFAULT_REASON }}"/>
-                            <x-bladewind.button size="small" color="orange" can_submit="true">Redigeeri kõik</x-bladewind.button>
-                        </form>
-                    @endif
+                    @can('manage-portal')
+                        @if(($bandCounts->high ?? 0) + ($bandCounts->warn ?? 0) > 0)
+                            <form method="post" action="{{ route('pii.redactAll') }}" class="mt-3 text-sm"
+                                  onsubmit="return confirm('Redigeerida kõik valitud tasemega läbivaatamata dokumendid hinnangu plaani järgi? Iga dokument saab oma otsuse selle põhjusega; failid asendatakse redigeeritud koopiatega või võetakse maha.')">
+                                @csrf
+                                <div class="flex gap-3 mb-2">
+                                    <label><input type="checkbox" name="bands[]" value="HIGH" checked> kõrge ({{ number_format($bandCounts->high ?? 0) }})</label>
+                                    <label><input type="checkbox" name="bands[]" value="WARN" checked> hoiatus ({{ number_format($bandCounts->warn ?? 0) }})</label>
+                                </div>
+                                <input name="reason" required class="w-full border rounded p-1 mb-2" value="{{ \App\Lib\Compliance\BatchRedaction::DEFAULT_REASON }}"/>
+                                <x-bladewind.button size="small" color="orange" can_submit="true">Redigeeri kõik</x-bladewind.button>
+                            </form>
+                        @endif
+                    @endcan
                 </div>
             </div>
 
@@ -76,9 +78,11 @@
                                 <div class="flex items-start gap-2 mb-1">
                                     <a class="underline" href="{{ route('pii.show', $f->document_id) }}">#{{ $f->document_id }}</a>
                                     <span class="text-gray-500 truncate" title="{{ $f->error }}">{{ \Illuminate\Support\Str::limit($f->error, 80) }}</span>
-                                    <form method="post" action="{{ route('pii.retry', $f) }}" class="ml-auto">@csrf
-                                        <button class="underline text-blue-700">uuesti</button>
-                                    </form>
+                                    @can('manage-portal')
+                                        <form method="post" action="{{ route('pii.retry', $f) }}" class="ml-auto">@csrf
+                                            <button class="underline text-blue-700">uuesti</button>
+                                        </form>
+                                    @endcan
                                 </div>
                             @endforeach
                         </div>
@@ -106,12 +110,14 @@
                             @if($failedRedactionCount > $failedRedactions->count())
                                 <div class="text-gray-500 mb-1">… ja veel {{ $failedRedactionCount - $failedRedactions->count() }}</div>
                             @endif
-                            <form method="post" action="{{ route('pii.removeFailed') }}" class="mt-3"
-                                  onsubmit="return confirm('Eemaldada kõik {{ $failedRedactionCount }} ebaõnnestunud redigeerimisega dokumenti? Dokument ja kõik failid kustutatakse jäädavalt; iga dokument saab oma otsuse selle põhjusega.')">
-                                @csrf
-                                <input name="reason" required class="w-full border rounded p-1 mb-2" value="{{ \App\Lib\Compliance\FailedRedactionRemoval::DEFAULT_REASON }}"/>
-                                <x-bladewind.button size="small" color="red" can_submit="true">Eemalda kõik ({{ $failedRedactionCount }})</x-bladewind.button>
-                            </form>
+                            @can('manage-portal')
+                                <form method="post" action="{{ route('pii.removeFailed') }}" class="mt-3"
+                                      onsubmit="return confirm('Eemaldada kõik {{ $failedRedactionCount }} ebaõnnestunud redigeerimisega dokumenti? Dokument ja kõik failid kustutatakse jäädavalt; iga dokument saab oma otsuse selle põhjusega.')">
+                                    @csrf
+                                    <input name="reason" required class="w-full border rounded p-1 mb-2" value="{{ \App\Lib\Compliance\FailedRedactionRemoval::DEFAULT_REASON }}"/>
+                                    <x-bladewind.button size="small" color="red" can_submit="true">Eemalda kõik ({{ $failedRedactionCount }})</x-bladewind.button>
+                                </form>
+                            @endcan
                         </div>
                     @endif
                 </div>
@@ -182,17 +188,19 @@
                 <a href="{{ route('pii.index') }}" class="underline text-gray-600 pb-1">tühjenda</a>
             </form>
 
-            @if(!$group && $assessments->total())
-                <form method="post" action="{{ route('pii.redactFiltered') }}" class="flex flex-wrap gap-2 items-center mb-4 text-sm"
-                      onsubmit="return confirm('Rakendada soovitatud redigeerimine kõigile {{ $assessments->total() }} filtreeritud dokumendile? Iga dokument saab oma otsuse selle põhjusega; failid asendatakse redigeeritud koopiatega või võetakse maha. Plaanita, juba redigeeritud ja läbivaadatud dokumendid jäetakse vahele.')">
-                    @csrf
-                    @foreach(['band' => $filters['band'], 'review' => $filters['review'], 'org' => $filters['orgId'], 'series' => $filters['series'], 'context' => $filters['context'], 'flag' => $filters['flag'], 'matter' => $filters['matter'], 'redacted' => $filters['redacted']] as $name => $value)
-                        @if($value !== null && $value !== '')<input type="hidden" name="{{ $name }}" value="{{ $value }}">@endif
-                    @endforeach
-                    <input name="reason" required class="border rounded px-2 py-1 grow max-w-xl" value="{{ \App\Lib\Compliance\BatchRedaction::DEFAULT_REASON }}"/>
-                    <x-bladewind.button size="tiny" color="orange" can_submit="true">Redigeeri kõik filtreeritud ({{ $assessments->total() }})</x-bladewind.button>
-                </form>
-            @endif
+            @can('manage-portal')
+                @if(!$group && $assessments->total())
+                    <form method="post" action="{{ route('pii.redactFiltered') }}" class="flex flex-wrap gap-2 items-center mb-4 text-sm"
+                          onsubmit="return confirm('Rakendada soovitatud redigeerimine kõigile {{ $assessments->total() }} filtreeritud dokumendile? Iga dokument saab oma otsuse selle põhjusega; failid asendatakse redigeeritud koopiatega või võetakse maha. Plaanita, juba redigeeritud ja läbivaadatud dokumendid jäetakse vahele.')">
+                        @csrf
+                        @foreach(['band' => $filters['band'], 'review' => $filters['review'], 'org' => $filters['orgId'], 'series' => $filters['series'], 'context' => $filters['context'], 'flag' => $filters['flag'], 'matter' => $filters['matter'], 'redacted' => $filters['redacted']] as $name => $value)
+                            @if($value !== null && $value !== '')<input type="hidden" name="{{ $name }}" value="{{ $value }}">@endif
+                        @endforeach
+                        <input name="reason" required class="border rounded px-2 py-1 grow max-w-xl" value="{{ \App\Lib\Compliance\BatchRedaction::DEFAULT_REASON }}"/>
+                        <x-bladewind.button size="tiny" color="orange" can_submit="true">Redigeeri kõik filtreeritud ({{ $assessments->total() }})</x-bladewind.button>
+                    </form>
+                @endif
+            @endcan
 
             @if($group)
                 <x-bladewind.table divider="thin">
@@ -292,26 +300,28 @@
                             <td class="whitespace-nowrap">
                                 <div class="flex flex-wrap gap-1">
                                     <a href="{{ route('pii.show', $doc) }}"><x-bladewind.button size="tiny" color="blue">Vaata</x-bladewind.button></a>
-                                    @if($doc && $doc->visible)
-                                        <form method="post" action="{{ route('pii.hide', $doc) }}" onsubmit="return confirm('Peida dokument avalikkuse eest?')">@csrf
-                                            <x-bladewind.button size="tiny" color="yellow" can_submit="true">Peida</x-bladewind.button>
-                                        </form>
-                                    @elseif($doc)
-                                        <form method="post" action="{{ route('pii.unhide', $doc) }}">@csrf
-                                            <x-bladewind.button size="tiny" color="green" can_submit="true">Näita</x-bladewind.button>
-                                        </form>
-                                    @endif
-                                    @if($doc && !$active && !$a->isReviewed())
-                                        <form method="post" action="{{ route('pii.redact', $doc) }}" onsubmit="return confirm('Rakendada soovitatud redigeerimine?')">@csrf
-                                            <input type="hidden" name="reason" value="{{ \App\Lib\Compliance\BatchRedaction::DEFAULT_REASON }}">
-                                            <x-bladewind.button size="tiny" color="orange" can_submit="true">Redigeeri</x-bladewind.button>
-                                        </form>
-                                    @endif
-                                    @unless($a->isReviewed())
-                                        <form method="post" action="{{ route('pii.acknowledge', $a) }}">@csrf
-                                            <x-bladewind.button size="tiny" color="gray" can_submit="true">Läbivaadatud</x-bladewind.button>
-                                        </form>
-                                    @endunless
+                                    @can('manage-portal')
+                                        @if($doc && $doc->visible)
+                                            <form method="post" action="{{ route('pii.hide', $doc) }}" onsubmit="return confirm('Peida dokument avalikkuse eest?')">@csrf
+                                                <x-bladewind.button size="tiny" color="yellow" can_submit="true">Peida</x-bladewind.button>
+                                            </form>
+                                        @elseif($doc)
+                                            <form method="post" action="{{ route('pii.unhide', $doc) }}">@csrf
+                                                <x-bladewind.button size="tiny" color="green" can_submit="true">Näita</x-bladewind.button>
+                                            </form>
+                                        @endif
+                                        @if($doc && !$active && !$a->isReviewed())
+                                            <form method="post" action="{{ route('pii.redact', $doc) }}" onsubmit="return confirm('Rakendada soovitatud redigeerimine?')">@csrf
+                                                <input type="hidden" name="reason" value="{{ \App\Lib\Compliance\BatchRedaction::DEFAULT_REASON }}">
+                                                <x-bladewind.button size="tiny" color="orange" can_submit="true">Redigeeri</x-bladewind.button>
+                                            </form>
+                                        @endif
+                                        @unless($a->isReviewed())
+                                            <form method="post" action="{{ route('pii.acknowledge', $a) }}">@csrf
+                                                <x-bladewind.button size="tiny" color="gray" can_submit="true">Läbivaadatud</x-bladewind.button>
+                                            </form>
+                                        @endunless
+                                    @endcan
                                 </div>
                             </td>
                         </tr>

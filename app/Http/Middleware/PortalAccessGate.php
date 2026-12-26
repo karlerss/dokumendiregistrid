@@ -16,8 +16,8 @@ final class PortalAccessGate
     public function handle(Request $request, Closure $next): Response
     {
         $open = $this->access->isOpen();
-        $admin = $request->hasSession() && $request->session()->get('is_admin') === true;
-        if ($open || $admin || $request->routeIs('login', 'login.submit', 'logout')) {
+        $authorized = $request->hasSession() && $request->user()?->can('access-portal');
+        if ($open || $authorized || $request->routeIs('login', 'login.submit', 'logout')) {
             $response = $next($request);
         } else {
             $home = $request->is('/') && in_array($request->method(), ['GET', 'HEAD'], true);

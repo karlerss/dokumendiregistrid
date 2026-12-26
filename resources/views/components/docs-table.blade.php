@@ -9,9 +9,9 @@
         <th>Tüüp</th>
         <th>Org</th>
         <th>Osapooled</th>
-        @if(session('is_admin'))
+        @can('manage-portal')
             <th></th>
-        @endif
+        @endcan
     </x-slot>
     @foreach($documents as $doc)
         <tr>
@@ -38,7 +38,7 @@
             <td style="white-space: nowrap;">{{$doc->type}}</td>
             <td>{{$doc->organisation->slug}}</td>
             <td style="max-width: 25vw">{{$doc->to}}</td>
-            @if(session('is_admin'))
+            @can('manage-portal')
                 <td>
                     <form action="{{route('document.destroy', $doc)}}" method="post" style="display: inline;">
                         @method('DELETE')
@@ -53,7 +53,7 @@
                         </x-bladewind.button>
                     </form>
                 </td>
-            @endif
+            @endcan
         </tr>
     @endforeach
 </x-bladewind.table>

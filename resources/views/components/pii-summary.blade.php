@@ -31,11 +31,11 @@
         <a class="underline text-blue-700" href="{{ route('pii.show', $document) }}">vaata</a>
     @elseif($piiExt)
         <span class="text-gray-500">{{ $piiExt->statusLabel() }}</span>
-        @if($piiExt->status === 'failed')
+        @if($piiExt->status === 'failed' && auth()->user()->can('manage-portal'))
             <form method="post" action="{{ route('pii.retry', $piiExt) }}" class="inline">@csrf <button class="underline text-blue-700">uuesti</button></form>
         @endif
         · <a class="underline text-blue-700" href="{{ route('pii.show', $document) }}">vaata</a>
-    @else
+    @elseif(auth()->user()->can('manage-portal'))
         <form method="post" action="{{ route('pii.extract', $document) }}">@csrf
             <x-bladewind.button size="tiny" color="blue" can_submit="true">Kontrolli</x-bladewind.button>
         </form>

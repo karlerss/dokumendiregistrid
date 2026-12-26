@@ -16,13 +16,13 @@ const cookieName = '__Host-adr-files';
 const portalOrigin = new URL(home).origin;
 const sessionPattern = /^[A-Za-z0-9+/]{100,1000}={0,2}$/;
 
-async function verify(token, method) {
+async function verify(token, method, fileHeaders = {}) {
     try {
         const response = await fetch(home + '_file-session', {
-            method, headers: { Authorization: 'Bearer ' + token },
+            method, headers: { Authorization: 'Bearer ' + token, ...fileHeaders },
             redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(4000),
         });
-        if (response.status === 204 && response.headers.get('X-Portal-Access') === 'admin') {
+        if (response.status === 204 && ['admin', 'reader'].includes(response.headers.get('X-Portal-Access'))) {
             return response.headers;
         }
     } catch { /* Failed verification never grants access. */ }
@@ -48,12 +48,20 @@ async function exchange(request) {
     } });
 }
 
-async function isAdmin(request) {
+async function canRead(request) {
     const cookies = (request.headers.get('Cookie') || '').split(';').map(c => c.trim())
         .filter(c => c.startsWith(cookieName + '='));
     if (cookies.length !== 1) return false;
     const token = cookies[0].slice(cookieName.length + 1);
-    return sessionPattern.test(token) && !!await verify(token, 'GET');
+    if (!sessionPattern.test(token)) return false;
+    const url = new URL(request.url);
+    const id = url.searchParams.get('file_id');
+    // Bind verification to the exact R2 key. Never forward arbitrary query
+    // parameters or client-supplied headers to the portal.
+    const headers = /^[1-9][0-9]{0,18}$/.test(id) ? {
+        'X-File-Id': id, 'X-File-Key': url.pathname.slice(1),
+    } : {};
+    return !!await verify(token, 'GET', headers);
 }
 
 async function isOpen() {
@@ -74,8 +82,8 @@ export default {
         if (request.method === 'POST' && new URL(request.url).pathname === '/_session') {
             return exchange(request);
         }
-        const admin = (head || request.method === 'GET') && await isAdmin(request);
-        if (!admin && !await isOpen()) {
+        const authorized = (head || request.method === 'GET') && await canRead(request);
+        if (!authorized && !await isOpen()) {
             return new Response(head ? null : page, { status: 451, headers: {
                 ...noStore, 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex',
                 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
@@ -106,7 +114,7 @@ export default {
         const headers = new Headers();
         file.writeHttpMetadata(headers);
         headers.set('Cache-Control', noStore['Cache-Control']);
-        if (admin) {
+        if (authorized) {
             headers.set('Referrer-Policy', 'no-referrer');
             headers.set('X-Robots-Tag', 'noindex');
             headers.set('Cross-Origin-Resource-Policy', 'same-site');

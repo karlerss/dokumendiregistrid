@@ -84,19 +84,21 @@
                                                     href="{{ route('takedowns.show', $takedownRequest) }}">
                                     Vaata
                                 </x-bladewind.button>
-                                @unless($takedownRequest->isResolved())
-                                    <form action="{{ route('takedowns.accept', $takedownRequest) }}" method="post">
-                                        @csrf
-                                        <input type="hidden" name="remove_document" value="1"/>
-                                        <x-bladewind.button
-                                            size="tiny"
-                                            can_submit="true"
-                                            color="red"
-                                            onclick="return confirm('Kustutada dokument ja rahuldada taotlus? Esitajale saadetakse teavitus.');">
-                                            Kustuta &amp; rahulda
-                                        </x-bladewind.button>
-                                    </form>
-                                @endunless
+                                @can('manage-portal')
+                                    @unless($takedownRequest->isResolved())
+                                        <form action="{{ route('takedowns.accept', $takedownRequest) }}" method="post">
+                                            @csrf
+                                            <input type="hidden" name="remove_document" value="1"/>
+                                            <x-bladewind.button
+                                                size="tiny"
+                                                can_submit="true"
+                                                color="red"
+                                                onclick="return confirm('Kustutada dokument ja rahuldada taotlus? Esitajale saadetakse teavitus.');">
+                                                Kustuta &amp; rahulda
+                                            </x-bladewind.button>
+                                        </form>
+                                    @endunless
+                                @endcan
                             </div>
                         </td>
                     </tr>

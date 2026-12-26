@@ -15,7 +15,10 @@ use App\Models\ReviewItem;
  */
 class AdminActions
 {
-    public const ACTOR = 'haldus';
+    public static function actor(): string
+    {
+        return auth()->check() ? 'user:'.auth()->id() : 'haldus';
+    }
 
     public function __construct(private ReviewQueue $queue, private Decider $decider)
     {
@@ -39,13 +42,14 @@ class AdminActions
         string $note,
         array $refs = [],
         array $options = [],
-        string $actor = self::ACTOR,
+        ?string $actor = null,
     ): ReviewItem {
+        $actor ??= self::actor();
         $item = $this->queue->flag($document, null, $source, $priority, $reference, $note, $refs);
         // Deciding again in /haldus overrides an earlier "keep" (removal and
         // live redactions stay final until reverted).
         if (!$item->isOpen() && $item->decision === ReviewItem::DECISION_KEEP) {
-            $this->reopen($document, ReviewItem::DECISION_KEEP, 'uus otsus /haldus kaudu');
+            $this->reopen($document, ReviewItem::DECISION_KEEP, 'uus otsus /haldus kaudu', $actor);
             $item->refresh();
         }
         return $this->decider->execute($item->fresh(['document']), $decision, $reason, $reference, $actor, $options);
@@ -58,7 +62,7 @@ class AdminActions
             'review_item_id' => $document ? ReviewItem::where('document_id', $document->id)->latest('id')->value('id') : null,
             'document_id' => $document?->id,
             'effect' => $effect,
-            'actor' => self::ACTOR,
+            'actor' => self::actor(),
             'result' => $result,
         ]);
     }
@@ -67,7 +71,7 @@ class AdminActions
      * Undo the "decided" state when the decision itself was undone (a
      * redaction reverted): the document needs a new decision.
      */
-    public function reopen(Document $document, string $decision, string $why): void
+    public function reopen(Document $document, string $decision, string $why, ?string $actor = null): void
     {
         $item = ReviewItem::where('document_id', $document->id)->where('decision', $decision)->latest('id')->first();
         if (!$item) {
@@ -85,7 +89,7 @@ class AdminActions
             'review_item_id' => $item->id,
             'document_id' => $document->id,
             'effect' => 'reopened',
-            'actor' => self::ACTOR,
+            'actor' => $actor ?? self::actor(),
             'result' => ['previous_decision' => $decision, 'why' => $why],
         ]);
     }

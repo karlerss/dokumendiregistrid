@@ -21,8 +21,6 @@ class RecheckController extends Controller
 {
     public function index(Request $request)
     {
-        $this->authorizeAdmin();
-
         $type = $request->get('type');
         $showAll = $request->boolean('all');
 
@@ -76,7 +74,6 @@ class RecheckController extends Controller
 
     public function acknowledge(DocumentStatusChange $change, AdminActions $admin)
     {
-        $this->authorizeAdmin();
         $change->acknowledge();
         $admin->log($change->document, 'status_change_acknowledged', $this->changeFacts($change));
         return back()->with('success', 'Muutus märgiti läbivaadatuks.');
@@ -84,7 +81,6 @@ class RecheckController extends Controller
 
     public function ignore(DocumentStatusChange $change, AdminActions $admin)
     {
-        $this->authorizeAdmin();
         $change->acknowledge(DocumentStatusChange::ACTION_IGNORED);
         $admin->log($change->document, 'status_change_ignored', $this->changeFacts($change));
         return back()->with('success', 'Muutus ignoreeritud.');
@@ -92,7 +88,6 @@ class RecheckController extends Controller
 
     public function hide(DocumentStatusChange $change, AdminActions $admin)
     {
-        $this->authorizeAdmin();
         $document = $change->document;
         if ($document) {
             $document->update(['visible' => false]);
@@ -104,7 +99,6 @@ class RecheckController extends Controller
 
     public function unhide(DocumentStatusChange $change, AdminActions $admin)
     {
-        $this->authorizeAdmin();
         $document = $change->document;
         if ($document) {
             if ($document->isRemoved()) {
@@ -124,7 +118,6 @@ class RecheckController extends Controller
      */
     public function deleteFiles(Request $request, DocumentStatusChange $change, AdminActions $admin)
     {
-        $this->authorizeAdmin();
         $document = $change->document;
         if (!$document) {
             $change->acknowledge(DocumentStatusChange::ACTION_REMOVED);
@@ -155,7 +148,6 @@ class RecheckController extends Controller
      */
     public function refetch(DocumentStatusChange $change, AdminActions $admin)
     {
-        $this->authorizeAdmin();
         $document = $change->document;
         if ($document) {
             if ($document->isRemoved()) {
@@ -174,7 +166,6 @@ class RecheckController extends Controller
 
     public function acknowledgeAll(Request $request)
     {
-        $this->authorizeAdmin();
         $type = $request->get('type');
 
         $query = DocumentStatusChange::query()
@@ -193,7 +184,7 @@ class RecheckController extends Controller
                     'review_item_id' => $items[$c->document_id] ?? null,
                     'document_id' => $c->document_id,
                     'effect' => 'status_change_acknowledged',
-                    'actor' => AdminActions::ACTOR,
+                    'actor' => AdminActions::actor(),
                     'result' => json_encode(['bulk' => $type ?: 'all'] + $this->changeFacts($c), JSON_UNESCAPED_UNICODE),
                     'created_at' => $now,
                 ])->all());
@@ -215,12 +206,5 @@ class RecheckController extends Controller
             'basis' => $change->basis,
             'personal_data' => (bool)$change->personal_data,
         ], fn($v) => $v !== null);
-    }
-
-    private function authorizeAdmin(): void
-    {
-        if (!session('is_admin')) {
-            abort(403);
-        }
     }
 }

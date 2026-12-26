@@ -343,10 +343,11 @@ class LegitimateInterestTest extends TestCase
     public function test_preview_shows_on_the_document_panel_and_in_the_list(): void
     {
         $doc = $this->document([['Mari Ametnik', Contexts::PUBLIC_OFFICIAL_WORK_MATTER, [], null]]);
-        $this->withSession(['is_admin' => true])->get(route('document', $doc))->assertOk()
+        $this->actingAsRole('admin')->get(route('document', $doc))->assertOk()
             ->assertSee('Õigustatud huvi hinnang')->assertSee('4. Järeldus')->assertSee('Läbib');
-        $this->withSession(['is_admin' => true])->get(route('pii.index'))->assertOk()
+        $this->actingAsRole('admin')->get(route('pii.index'))->assertOk()
             ->assertSee('Õ. huvi')->assertSee('#oigustatud-huvi', false);
+        auth()->logout();
         $this->flushSession();
         $this->get(route('document', $doc))->assertOk()->assertDontSee('Õigustatud huvi hinnang');
     }

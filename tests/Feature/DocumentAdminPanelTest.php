@@ -39,7 +39,7 @@ class DocumentAdminPanelTest extends TestCase
 
     private function admin(): static
     {
-        return $this->withSession(['is_admin' => true])->from(route('document', ['document' => $this->doc->id]));
+        return $this->actingAsRole('admin')->from(route('document', ['document' => $this->doc->id]));
     }
 
     public function test_closed_portal_waits_for_file_auth_and_keeps_office_links_private(): void
@@ -71,9 +71,93 @@ class DocumentAdminPanelTest extends TestCase
             ->assertSee('Isikuandmed')->assertSee('Kontrolli isikuandmeid')
             ->assertSee('Logi');
 
+        auth()->logout();
         $this->flushSession();
         $this->get(route('document', $this->doc))->assertOk()
             ->assertDontSee('ootab otsust')->assertDontSee('Rahulda ja redigeeri isikuandmed')->assertDontSee('mari@example.com');
+    }
+
+    public function test_readers_see_visible_documents_and_regulators_also_see_requests_and_audit_history(): void
+    {
+        app(PortalAccess::class)->setOpen(false);
+        $request = $this->doc->takedownRequests()->create([
+            'status' => TakedownRequest::STATUS_PENDING, 'author_name' => 'Mari', 'author_email' => 'mari@example.test',
+            'legal_basis' => TakedownRequest::LEGAL_BASES[0], 'verified_at' => now(),
+        ]);
+        ComplianceAction::create(['document_id' => $this->doc->id, 'actor' => 'user:42', 'effect' => 'audit-entry']);
+        $url = route('document', $this->doc);
+        $file = $this->doc->files()->sole();
+
+        $this->actingAsRole('user')->get($url)->assertOk()->assertSee('?file_id='.$file->id)
+            ->assertDontSee('mari@example.test')->assertDontSee('audit-entry')->assertDontSee('id="haldus"', false);
+        foreach (['takedowns.index', 'recheck.index', 'pii.index'] as $page) {
+            $this->get(route($page))->assertForbidden();
+        }
+        $this->get(route('takedowns.track', $request))->assertForbidden();
+        $this->get(route('takedowns.show', $request))->assertForbidden();
+        $this->doc->update(['visible' => false]);
+        $this->get($url)->assertStatus(451);
+
+        $this->actingAsRole('regulator')->get($url)->assertOk()->assertSee('mari@example.test')
+            ->assertSee('audit-entry')->assertSee('user:42')->assertDontSee('decision-form')
+            ->assertDontSee(route('file.replace', $file))->assertDontSee(route('pii.extract', $this->doc))
+            ->assertDontSee(route('takedowns.accept', $request))->assertDontSee(route('portal.access'));
+        $this->get(route('takedowns.index'))->assertOk()->assertDontSee(route('takedowns.accept', $request));
+        $this->get(route('takedowns.show', $request))->assertRedirect($url.'#taotlus-'.$request->id);
+        $this->get(route('recheck.index'))->assertOk();
+        $this->get(route('pii.index'))->assertOk();
+    }
+
+    public function test_read_only_roles_cannot_submit_changes_even_by_direct_request(): void
+    {
+        $request = $this->doc->takedownRequests()->create([
+            'status' => TakedownRequest::STATUS_PENDING, 'author_name' => 'Mari', 'author_email' => 'mari@example.test',
+            'legal_basis' => TakedownRequest::LEGAL_BASES[0],
+        ]);
+        $file = $this->doc->files()->sole();
+        foreach (['user', 'regulator'] as $role) {
+            $this->actingAsRole($role)->get(route('portal.access'))->assertForbidden();
+            $this->post(route('portal.update'), ['state' => 'closed'])->assertForbidden();
+            $this->delete(route('document.destroy', $this->doc))->assertForbidden();
+            $this->delete(route('file.destroy', $file))->assertForbidden();
+            $this->post(route('file.replace', $file))->assertForbidden();
+            foreach (['document.decide', 'document.reindex', 'summarize', 'pii.hide', 'pii.extract', 'takedowns.store'] as $route) {
+                $this->post(route($route, $this->doc))->assertForbidden();
+            }
+            foreach (['takedowns.accept', 'takedowns.deny', 'takedowns.verify', 'takedowns.resend'] as $route) {
+                $this->post(route($route, $request))->assertForbidden();
+            }
+            $this->post(route('recheck.acknowledgeAll'))->assertForbidden();
+            $this->post(route('pii.redactAll'))->assertForbidden();
+        }
+        $this->assertTrue($this->doc->fresh()->visible);
+        $this->assertSame(TakedownRequest::STATUS_PENDING, $request->fresh()->status);
+        $this->assertSame(0, ComplianceAction::count());
+    }
+
+    public function test_reader_grant_tracks_the_file_visibility_redaction_and_live_account(): void
+    {
+        app(PortalAccess::class)->setOpen(false);
+        $user = \App\Models\User::factory()->create()->assignRole('user');
+        $this->post('/login', ['email' => $user->email, 'password' => 'password'])->assertRedirect('/');
+        $this->withCookie(config('session.cookie'), session()->getId());
+        $grant = $this->post('/_file-grant')->assertOk()->getContent();
+        $token = $this->withToken($grant)->post('/_file-session')->assertNoContent()
+            ->assertHeader('X-Portal-Access', 'reader')->headers->get('X-File-Session');
+        $file = $this->doc->files()->sole();
+
+        $this->withToken($token)->get('/_file-session')->assertStatus(451);
+        $this->withHeader('X-File-Id', (string) $file->id)->withHeader('X-File-Key', 'wrong')->get('/_file-session')->assertStatus(451);
+        $this->withHeader('X-File-Key', $file->location)->get('/_file-session')->assertNoContent();
+        $file->update(['original_withheld' => true, 'redacted_location' => 'K/töö.pdf']);
+        $this->get('/_file-session')->assertStatus(451);
+        $this->withHeader('X-File-Key', 'K/t%C3%B6%C3%B6.pdf')->get('/_file-session')->assertNoContent();
+        $this->doc->update(['visible' => false]);
+        $this->get('/_file-session')->assertStatus(451);
+        $user->syncRoles('regulator');
+        $this->get('/_file-session')->assertNoContent();
+        $user->syncRoles([]);
+        $this->get('/_file-session')->assertStatus(451);
     }
 
     public function test_decide_remove_from_the_panel(): void
@@ -84,7 +168,7 @@ class DocumentAdminPanelTest extends TestCase
         $this->assertTrue($this->doc->fresh()->isRemoved());
         Storage::disk('r2')->assertMissing('K/kiri.pdf');
         $item = ReviewItem::where('document_id', $this->doc->id)->sole();
-        $this->assertSame(['remove', 'haldus', 'AKI 123'], [$item->decision, $item->decided_by, $item->decision_reference]);
+        $this->assertSame(['remove', 'user:'.auth()->id(), 'AKI 123'], [$item->decision, $item->decided_by, $item->decision_reference]);
 
         // The page still renders for the admin, without a decision form.
         $this->admin()->get(route('document', $this->doc))->assertOk()->assertSee('eemaldatud')->assertDontSee('decision-form', false);
@@ -155,6 +239,7 @@ class DocumentAdminPanelTest extends TestCase
         $this->admin()->post(route('document.decide', $this->doc), ['decision' => 'remove'])->assertSessionHasErrors('reason');
         $this->admin()->post(route('document.decide', $this->doc), ['decision' => 'redact', 'reason' => 'x'])
             ->assertSessionHas('error'); // no assessment and no strings
+        auth()->logout();
         $this->flushSession();
         $this->post(route('document.decide', $this->doc), ['decision' => 'keep', 'reason' => 'x'])->assertForbidden();
     }

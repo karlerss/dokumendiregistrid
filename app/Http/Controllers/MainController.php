@@ -15,6 +15,7 @@ use App\Models\Organisation;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 
 class MainController extends Controller
 {
@@ -30,10 +31,10 @@ class MainController extends Controller
         }
 
         // Hidden and removed documents never reach visitors through search;
-        // admins still find them. Excluding the few hidden ids (rather than
+        // compliance reviewers still find them. Excluding the few hidden ids (rather than
         // filtering on `visible`) keeps the count on the covering
         // restriction index: 0.01s instead of 0.4s on production.
-        if (!session('is_admin')) {
+        if (Gate::denies('view-compliance')) {
             $query->whereNotIn('documents.id', Document::hiddenIds());
         }
 
@@ -112,17 +113,18 @@ class MainController extends Controller
 
     public function show(Document $document, ?string $slug = null)
     {
-        if ($document->isRemoved() && !session('is_admin')) {
+        $canReview = Gate::allows('view-compliance');
+        if ($document->isRemoved() && !$canReview) {
             abort(410);
         }
 
-        if (!$document->visible && !session('is_admin')) {
+        if (!$document->visible && !$canReview) {
             abort(451);
         }
 
         return view('document', [
             'document' => $document,
-            'admin' => session('is_admin') ? app(DocumentAdminData::class)->for($document) : null,
+            'admin' => $canReview ? app(DocumentAdminData::class)->for($document) : null,
             'lia' => (new LegitimateInterest())->forPublic($document),
         ]);
     }
@@ -134,10 +136,6 @@ class MainController extends Controller
 
     public function summarize(Document $document)
     {
-        if (!session('is_admin')) {
-            abort(403);
-        }
-
         $text = $document->getContentsForSummary();
 
         if ($document->ai_summary || $document->ai_title) {
@@ -162,7 +160,7 @@ class MainController extends Controller
         $slug = urldecode($slug);
         $documents = Document::query()
             ->where('dossier', $slug)
-            ->when(!session('is_admin'), fn($q) => $q->visible())
+            ->when(Gate::denies('view-compliance'), fn($q) => $q->visible())
             ->paginate(100);
         return view('dossier', [
             'documents' => $documents,
@@ -230,7 +228,7 @@ class MainController extends Controller
             ->where('organisation_id', $org->id)
             ->whereRaw("strftime('%Y', registration_date) = '$year'")
             ->whereRaw("strftime('%m', registration_date) = '$month'")
-            ->when(!session('is_admin'), fn($q) => $q->visible())
+            ->when(Gate::denies('view-compliance'), fn($q) => $q->visible())
             ->orderBy('registration_date', 'desc')
             ->orderBy('original_id', 'desc')
             ->get();
@@ -243,43 +241,12 @@ class MainController extends Controller
         ]);
     }
 
-    public function login(Request $request)
-    {
-        // Show login form for GET requests
-        if ($request->isMethod('get')) {
-            return view('login');
-        }
-
-        // Handle login for POST requests
-        $token = $request->input('token');
-        $adminToken = (string) config('compliance.admin_token');
-
-        if (is_string($token) && $adminToken !== '' && hash_equals($adminToken, $token)) {
-            $request->session()->regenerate(true);
-            session(['is_admin' => true]);
-            return redirect('/')->with('success', 'Successfully logged in as admin');
-        }
-
-        return back()->with('error', 'Invalid admin token');
-    }
-
-    public function logout()
-    {
-        session()->invalidate();
-        session()->regenerateToken();
-        return redirect('/')->with('success', 'Successfully logged out');
-    }
-
     /**
      * Remove the document (the review queue's "remove" decision). The row
      * stays as a tombstone so the fetchers do not re-ingest it.
      */
     public function destroy(Request $request, Document $document)
     {
-        if (!session('is_admin')) {
-            abort(403);
-        }
-
         try {
             app(AdminActions::class)->decide(
                 $document,
@@ -299,10 +266,6 @@ class MainController extends Controller
 
     public function reindex(Document $document)
     {
-        if (!session('is_admin')) {
-            abort(403);
-        }
-
         if ($document->isRemoved()) {
             return back()->with('error', 'Dokument on eemaldatud; seda ei saa uuesti laadida.');
         }
@@ -314,10 +277,6 @@ class MainController extends Controller
 
     public function deleteFile(File $file)
     {
-        if (!session('is_admin')) {
-            abort(403);
-        }
-
         // Get the document before deleting the file
         $document = $file->document;
 
@@ -338,10 +297,6 @@ class MainController extends Controller
 
     public function replaceFile(Request $request, File $file)
     {
-        if (!session('is_admin')) {
-            abort(403);
-        }
-
         $request->validate([
             'file' => 'required|file|max:50000',
         ]);

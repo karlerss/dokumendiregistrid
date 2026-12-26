@@ -74,9 +74,38 @@ Relevant `.env` entries beyond the Laravel defaults:
   relies on its FTS5 virtual table.
 - `OPENAI_SECRET` — to enable OpenAI-powered summarisation
   (`app/Lib/LLM/OpenAI.php`).
-- `ADMIN_TOKEN` — token used by the login route to grant admin privileges
-  in the session (required for destructive actions such as deleting or
-  replacing files).
+- `ADMIN_TOKEN` — bearer credential for the compliance MCP endpoint only.
+
+## Portal accounts
+
+The migrations install the Spatie Laravel Permission tables and the three
+web roles. No accounts or passwords are seeded. Existing users need an
+explicit role. The old shared token and admin session flag no longer grant
+web access. Create the first admin after migrating, then sign in at `/login`.
+
+```bash
+php artisan users:create admin@example.com --role=admin --name="Portal admin"
+php artisan users:create reader@example.com
+php artisan users:create reviewer@example.com --role=regulator
+php artisan users:role reader@example.com regulator
+php artisan users:role reviewer@example.com none
+php artisan permission:show web
+```
+
+Creation prompts twice for a password and defaults to `user`. The role
+command replaces the account's roles. Use `none` to remove them all.
+There is no public registration or account management page.
+
+| Role | Web access, including when the portal is closed |
+| --- | --- |
+| `user` | Read visible documents and their currently published files. |
+| `regulator` | Also inspect hidden records, removal requests, source checks, personal data assessments and per-document audit history. |
+| `admin` | All of the above, plus decisions, file and document changes, and the public access switch. |
+
+Signed-in readers and regulators cannot submit changes. The public
+request and verification workflow remains available to guests while the
+portal is open. Web compliance actions record the initiating account as
+`user:<id>`, including decisions processed by queued batches.
 
 ## Ingesting documents
 
@@ -157,10 +186,6 @@ The public UI is in Estonian; the most relevant routes (see
   `/arhiiv/{org}/{year}/{month}` — archive browsing.
 - `/projektist` — about page.
 - `/sitemap.xml` and per-organisation sitemaps under `/sitemaps/...`.
-
-Admin-only routes (gated by an `is_admin` session flag set after logging
-in with `ADMIN_TOKEN`) cover document/file deletion, file replacement and
-re-indexing.
 
 Documents with `visible = false` (hidden or removed) are left out of
 search, the API list, dossiers, archive month pages, sitemaps and related
@@ -261,13 +286,15 @@ Runtime pieces:
 A new deployment starts closed. Sign in at `/login` and use **Juurdepääs**
 at `/haldus/juurdepaas`. Closing takes effect for guests, API requests and
 direct file links. Opening requires entering `AVA` and exposes the public
-bucket again. Signed-in admins retain the web UI and file access. Load a
+bucket again. Signed-in accounts retain access according to their role. Load a
 portal page after login to enable direct file links in the same browser.
 JavaScript exchanges a 60-second grant for a Secure, HttpOnly cookie scoped
 to the file host. The Laravel session cookie stays on the portal. The Worker
-checks each admin read against the live session without extending it. Logout
+checks each read against the live session without extending it. For ordinary
+readers, use the links from the document page. The Worker passes the file ID
+and object key to Laravel to verify visibility and the current copy. Logout
 and expiry revoke file access. Office files are downloaded locally while
-closed because the external viewer has no admin session. The token-guarded
+closed because the external viewer has no portal session. The token-guarded
 MCP endpoint and health check remain available. Background jobs are independent.
 
 Keep the single production origin's `storage/app` persistent and outside
@@ -280,13 +307,14 @@ adjust the absolute marker path if necessary, test the config and reload.
 Keep both R2 buckets private, including their development URLs. The file
 hostname belongs to the Worker in `deploy/file-worker`. Deploy from that
 directory with Wrangler. The Worker reads only the EU adr-docs bucket.
-It requires either an explicit admin response from the stateless Laravel `/_file-session`
+Deploy the updated Worker alongside the app to enable reader downloads.
+It requires an explicit file access response from the stateless Laravel `/_file-session`
 endpoint or an explicit open response from Nginx at `/_file-access`.
 Keep the session and cache server-side and shared across PHP requests,
 and preserve the Authorization header to PHP. Never cache either hostname
 ahead of the access checks.
 Use `node --test deploy/file-worker/worker.test.mjs` and
-`./vendor/bin/phpunit --filter 'PortalAccessTest|FileSessionTest'` before deployment.
+`./vendor/bin/phpunit --filter 'UserRolesTest|PortalAccessTest|FileSessionTest|DocumentAdminPanelTest'` before deployment.
 After cutover purge both hostnames, check a real cached URL with GET,
 HEAD and a one-byte range, and confirm the public homepage gives the
 notice while the admin control remains usable.

@@ -15,12 +15,13 @@ class FileSessionTest extends TestCase
     {
         parent::setUp();
         app(PortalAccess::class)->setOpen(false);
-        config(['compliance.admin_token' => 'test-only']);
     }
 
     private function loginAndGrant(): string
     {
-        $this->post('/login', ['token' => 'test-only'])->assertSessionHas('is_admin', true);
+        $admin = \App\Models\User::factory()->create()->assignRole('admin');
+        $this->post('/login', ['email' => $admin->email, 'password' => 'password'])->assertRedirect('/');
+        $this->assertAuthenticatedAs($admin);
         $this->withCookie(config('session.cookie'), session()->getId());
 
         return $this->post('/_file-grant')->assertOk()->assertHeader('Cache-Control', 'no-store, private')->getContent();
@@ -40,7 +41,7 @@ class FileSessionTest extends TestCase
         $this->withToken($token)->get('/_file-session')->assertNoContent()
             ->assertHeader('X-Portal-Access', 'admin')->assertHeaderMissing('X-File-Session')
             ->assertHeaderMissing('Set-Cookie')->assertHeader('Cache-Control', 'no-store, private');
-        $this->get('/logout')->assertRedirect('/');
+        $this->post('/logout')->assertRedirect('/');
         $this->get('/_file-session')->assertStatus(451)->assertHeaderMissing('X-Portal-Access');
         $this->assertFalse(app(PortalAccess::class)->isOpen());
     }

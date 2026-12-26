@@ -38,12 +38,8 @@ use Illuminate\Support\Facades\DB;
  */
 class PiiController extends Controller
 {
-    private const ADMIN = 'admin';
-
     public function index(Request $request)
     {
-        $this->authorizeAdmin();
-
         $group = $request->boolean('group');
         [$base, $filters] = $this->filteredAssessments($request);
 
@@ -168,7 +164,6 @@ class PiiController extends Controller
      */
     public function redactFiltered(Request $request)
     {
-        $this->authorizeAdmin();
         $data = $request->validate([
             'reason' => 'required|string|max:2000',
             'reference' => 'nullable|string|max:255',
@@ -179,10 +174,10 @@ class PiiController extends Controller
             return back()->with('error', 'Filtris pole dokumente.');
         }
 
-        RedactBandsBatch::dispatch([], trim($data['reason']), $data['reference'] ?? null, $ids);
+        RedactBandsBatch::dispatch([], trim($data['reason']), $data['reference'] ?? null, $ids, actor: AdminActions::actor());
         ComplianceAction::create([
             'effect' => 'batch_redaction_requested',
-            'actor' => AdminActions::ACTOR,
+            'actor' => AdminActions::actor(),
             'result' => ['filters' => $request->only(['band', 'review', 'org', 'series', 'context', 'flag', 'matter', 'redacted']),
                 'documents' => count($ids), 'reason' => trim($data['reason']), 'reference' => $data['reference'] ?? null],
         ]);
@@ -198,7 +193,6 @@ class PiiController extends Controller
      */
     public function redactAll(Request $request)
     {
-        $this->authorizeAdmin();
         $data = $request->validate([
             'bands' => 'required|array|min:1',
             'bands.*' => 'in:' . implode(',', BatchRedaction::BANDS),
@@ -207,10 +201,10 @@ class PiiController extends Controller
         ]);
         $bands = array_values(array_unique($data['bands']));
 
-        RedactBandsBatch::dispatch($bands, trim($data['reason']), $data['reference'] ?? null);
+        RedactBandsBatch::dispatch($bands, trim($data['reason']), $data['reference'] ?? null, actor: AdminActions::actor());
         ComplianceAction::create([
             'effect' => 'batch_redaction_requested',
-            'actor' => AdminActions::ACTOR,
+            'actor' => AdminActions::actor(),
             'result' => ['bands' => $bands, 'reason' => trim($data['reason']), 'reference' => $data['reference'] ?? null],
         ]);
 
@@ -225,7 +219,6 @@ class PiiController extends Controller
      */
     public function removeFailed(Request $request)
     {
-        $this->authorizeAdmin();
         $data = $request->validate([
             'reason' => 'required|string|max:2000',
             'reference' => 'nullable|string|max:255',
@@ -235,10 +228,10 @@ class PiiController extends Controller
             return back()->with('error', 'Ebaõnnestunud redigeerimisi pole.');
         }
 
-        RemoveFailedRedactions::dispatch(trim($data['reason']), $data['reference'] ?? null);
+        RemoveFailedRedactions::dispatch(trim($data['reason']), $data['reference'] ?? null, actor: AdminActions::actor());
         ComplianceAction::create([
             'effect' => 'batch_removal_requested',
-            'actor' => AdminActions::ACTOR,
+            'actor' => AdminActions::actor(),
             'result' => ['reason' => trim($data['reason']), 'reference' => $data['reference'] ?? null, 'documents' => $count],
         ]);
 
@@ -249,7 +242,6 @@ class PiiController extends Controller
     /** The PII detail lives in the admin panel of the document page. */
     public function show(Document $document)
     {
-        $this->authorizeAdmin();
         return redirect()->to(route('document', ['document' => $document->id]) . '#isikuandmed');
     }
 
@@ -257,7 +249,6 @@ class PiiController extends Controller
 
     public function extract(Document $document)
     {
-        $this->authorizeAdmin();
         $row = Extractor::request($document, PiiExtraction::REQUESTED_BY_ADMIN);
         $row->forceFill(['queued_at' => now()])->save();
         ExtractDocumentPii::dispatch($row->id);
@@ -266,7 +257,6 @@ class PiiController extends Controller
 
     public function retry(PiiExtraction $extraction)
     {
-        $this->authorizeAdmin();
         $extraction->forceFill(['status' => PiiExtraction::STATUS_PENDING, 'attempts' => 0, 'queued_at' => now(), 'error' => null, 'requested_by' => PiiExtraction::REQUESTED_BY_ADMIN])->save();
         ExtractDocumentPii::dispatch($extraction->id);
         return back()->with('success', 'Ekstraktsioon pannakse uuesti järjekorda.');
@@ -274,7 +264,6 @@ class PiiController extends Controller
 
     public function override(Request $request, PiiSubject $subject)
     {
-        $this->authorizeAdmin();
         $data = $request->validate([
             'context_override' => ['nullable', 'string', 'in:' . implode(',', Contexts::ALL)],
             'override_note' => ['nullable', 'string', 'max:500'],
@@ -286,7 +275,7 @@ class PiiController extends Controller
         $subject->forceFill([
             'context_override' => $override,
             'override_note' => $data['override_note'] ?? null,
-            'overridden_by' => self::ADMIN,
+            'overridden_by' => AdminActions::actor(),
             'overridden_at' => now(),
         ])->save();
 
@@ -298,8 +287,7 @@ class PiiController extends Controller
 
     public function acknowledge(PiiAssessment $assessment, AdminActions $admin)
     {
-        $this->authorizeAdmin();
-        $assessment->review(PiiAssessment::REVIEW_ACKNOWLEDGED, self::ADMIN);
+        $assessment->review(PiiAssessment::REVIEW_ACKNOWLEDGED, AdminActions::actor());
         $admin->log($assessment->document, 'pii_assessment_acknowledged', ['assessment_id' => $assessment->id, 'band' => $assessment->band]);
         return back()->with('success', 'Märgitud läbivaadatuks.');
     }
@@ -310,7 +298,6 @@ class PiiController extends Controller
      */
     public function redact(Request $request, Document $document, AdminActions $admin)
     {
-        $this->authorizeAdmin();
         $assessment = $document->latestPiiAssessment;
         $reason = trim((string)$request->input('reason'))
             ?: 'Isikuandmete hinnangu plaan rakendati /haldus/isikuandmed kaudu' . ($assessment ? " (hinnang {$assessment->band})." : '.');
@@ -334,7 +321,6 @@ class PiiController extends Controller
     /** Re-run the file step of a redaction whose text step succeeded. */
     public function retryFiles(PiiRedaction $redaction)
     {
-        $this->authorizeAdmin();
         if ($redaction->isReverted() || $redaction->text_status !== PiiRedaction::STATUS_APPLIED) {
             return back()->with('error', 'Failide sammu saab korrata ainult kehtival redigeerimisel, mille tekstisamm õnnestus.');
         }
@@ -348,11 +334,10 @@ class PiiController extends Controller
 
     public function revert(PiiRedaction $redaction)
     {
-        $this->authorizeAdmin();
         if ($redaction->isReverted()) {
             return back()->with('error', 'Juba taastatud.');
         }
-        RevertRedaction::dispatch($redaction->id, self::ADMIN);
+        RevertRedaction::dispatch($redaction->id, AdminActions::actor());
         $admin = app(AdminActions::class);
         $admin->log($redaction->document, 'redaction_reverted', ['redaction_id' => $redaction->id]);
         $admin->reopen($redaction->document, ReviewItem::DECISION_REDACT, "redigeerimine #{$redaction->id} taastati");
@@ -361,28 +346,19 @@ class PiiController extends Controller
 
     public function hide(Document $document)
     {
-        $this->authorizeAdmin();
         $document->update(['visible' => false]);
-        $document->latestPiiAssessment?->review(PiiAssessment::REVIEW_HIDDEN, self::ADMIN);
+        $document->latestPiiAssessment?->review(PiiAssessment::REVIEW_HIDDEN, AdminActions::actor());
         app(AdminActions::class)->log($document, 'hidden', ['via' => 'isikuandmed']);
         return back()->with('success', 'Dokument peidetud.');
     }
 
     public function unhide(Document $document)
     {
-        $this->authorizeAdmin();
         if ($document->isRemoved()) {
             return back()->with('error', 'Dokument on eemaldatud; seda ei saa enam näidata.');
         }
         $document->update(['visible' => true]);
         app(AdminActions::class)->log($document, 'unhidden', ['via' => 'isikuandmed']);
         return back()->with('success', 'Dokument on taas nähtav.');
-    }
-
-    private function authorizeAdmin(): void
-    {
-        if (!session('is_admin')) {
-            abort(403);
-        }
     }
 }

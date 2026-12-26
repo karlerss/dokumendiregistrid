@@ -1,7 +1,7 @@
 <?php
 
 return [
-    // Bearer token for the /mcp endpoint; the same secret as the /login form.
+    // Bearer token for the /mcp endpoint only.
     'admin_token' => env('ADMIN_TOKEN'),
 
     // Hosts the public site is reachable under. URLs quoted in letters use

@@ -4,7 +4,6 @@ namespace App\Lib\Parser;
 
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Str;
-use Symfony\Component\DomCrawler\Crawler;
 
 class MsgParser extends BaseParser
 {
@@ -29,7 +28,11 @@ class MsgParser extends BaseParser
         $dir = $dirList[2];
 
         $messageHtmlPath = "$outDir/$dir/message.html";
-        if (file_exists($messageHtmlPath)) {
+        $result = (new DoclingParser($this->path))->extract();
+        if ($result !== null) {
+            $msgHtml = $result['html'];
+            $contents = $result['contents'];
+        } elseif (file_exists($messageHtmlPath)) {
             $origHtml = file_get_contents($messageHtmlPath);
             $msgHtml = $this->extractBody($origHtml);
             $contents = \Soundasleep\Html2Text::convert($origHtml, ['ignore_errors' => true]);

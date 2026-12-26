@@ -11,11 +11,10 @@ use PhpMimeMailParser\Parser as MailParser;
  * redaction planner (and decision checks) can tell a file is touched:
  *
  *  - .eml: the headers (EmlParser stores only the body);
- *  - .html/.htm: the page text (stored without text);
+ *  - .html/.htm: original page text, including text omitted by conversion;
  *  - Office Open XML (.docx/.xlsx/.pptx) and ODF (.odt/.ods/.odp): every text
  *    part, including headers, footers, foot/endnotes, comments, text boxes,
- *    shared strings, slides and document properties (the parser's
- *    `soffice --cat` gives the body only; spreadsheets get no text at all).
+ *    shared strings, slides and document properties that a converter may omit.
  */
 class OriginalText
 {
@@ -38,7 +37,7 @@ class OriginalText
         try {
             return match (true) {
                 $file->getExtension() === 'eml' => implode("\n", array_filter($this->emlHeaders($this->bytes($file)))) ?: null,
-                in_array($file->getExtension(), ['html', 'htm'], true) => $file->contents ? null : Grounding::stripHtml($this->bytes($file)),
+                in_array($file->getExtension(), ['html', 'htm'], true) => Grounding::stripHtml($this->bytes($file)),
                 in_array($file->getExtension(), self::OFFICE, true) => $this->officeTextFromBytes($this->bytes($file)),
                 default => null,
             };

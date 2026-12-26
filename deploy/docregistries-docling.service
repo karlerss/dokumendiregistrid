@@ -1,0 +1,29 @@
+# Install the venv and models under /opt/docling as described in README.md.
+[Unit]
+Description=Local Docling document conversion and OCR
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=docregistries-docling
+WorkingDirectory=/var/lib/docregistries-docling
+Environment=HOME=/var/lib/docregistries-docling
+Environment=DOCLING_SERVE_ARTIFACTS_PATH=/opt/docling/models
+Environment=DOCLING_SERVE_LOAD_MODELS_AT_BOOT=false
+Environment=DOCLING_SERVE_ENG_LOC_NUM_WORKERS=1
+Environment=DOCLING_SERVE_SYNC_POLL_INTERVAL=1
+Environment=DOCLING_SERVE_ENABLE_REMOTE_SERVICES=false
+Environment=DOCLING_SERVE_ENABLE_CALLBACKS=false
+Environment=HF_HUB_OFFLINE=1
+ExecStart=/opt/docling/venv/bin/docling-serve run --host 127.0.0.1 --port 5001
+Restart=on-failure
+RestartSec=10
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,2 @@
+docling-serve==1.43.0
+docling-slim[standard,format-opendocument]==2.159.2

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Lib\Parser\FileParser;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
@@ -11,6 +12,8 @@ use Illuminate\Support\Str;
 class File extends Model
 {
     use HasFactory;
+
+    public const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'tif', 'tiff'];
 
     protected $guarded = [];
 
@@ -108,18 +111,7 @@ class File extends Model
         // Delete this file and all its children
         $this->delete();
 
-        // Parse the new file using DirParser's logic
-        $extension = strtolower(pathinfo($newFilePath, PATHINFO_EXTENSION));
-        $parsed = match ($extension) {
-            'asice', 'bdoc' => (new \App\Lib\Parser\AsiceParser($newFilePath))->parse($parentId),
-            'eml' => (new \App\Lib\Parser\EmlParser($newFilePath))->parse($parentId),
-            'rtf' => (new \App\Lib\Parser\RtfParser($newFilePath))->parse($parentId),
-            'docx', 'doc' => (new \App\Lib\Parser\DocxParser($newFilePath))->parse($parentId),
-            'txt' => (new \App\Lib\Parser\TxtParser($newFilePath))->parse($parentId),
-            'pdf' => (new \App\Lib\Parser\PdfParser($newFilePath))->parse($parentId),
-            'msg' => (new \App\Lib\Parser\MsgParser($newFilePath))->parse($parentId),
-            default => (new \App\Lib\Parser\FileParser($newFilePath))->parse($parentId),
-        };
+        $parsed = FileParser::forPath($newFilePath)->parse($parentId);
 
         // Associate new files with the document
         $document->files()->saveMany($parsed);
@@ -132,8 +124,7 @@ class File extends Model
 
     public function isImage()
     {
-        $ext = $this->getExtension();
-        return in_array($ext, ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp']);
+        return in_array($this->getExtension(), self::IMAGE_EXTENSIONS, true);
     }
 
     public function getExtension(): string

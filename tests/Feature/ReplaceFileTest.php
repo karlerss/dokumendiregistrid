@@ -3,11 +3,13 @@
 namespace Tests\Feature;
 
 use App\Lib\Parser\AsiceParser;
+use App\Lib\Parser\DoclingParser;
 use App\Models\Document;
 use App\Models\File;
 use App\Models\Organisation;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class ReplaceFileTest extends TestCase
@@ -117,16 +119,24 @@ class ReplaceFileTest extends TestCase
     public function it_updates_fts_index_after_replacement(): void
     {
         $document = $this->createDocumentWithAsiceFiles();
+        config(['services.docling.url' => 'http://docling.test']);
+        Http::fake(['docling.test/*' => Http::response([
+            'status' => 'success',
+            'document' => ['text_content' => 'Tuvastatud tekst'],
+            'confidence' => ['ocr_score' => 0.96],
+        ])]);
 
         $pdfChild = $document->files()->whereNotNull('parent_id')->first();
 
-        $pdfChild->replaceWith($this->tempCopy(base_path('tests/__fixtures/pii_ex/julg.pdf')));
+        [$replacement] = $pdfChild->replaceWith($this->tempCopy(base_path('tests/__fixtures/pii_ex/julg.pdf')));
+        $this->assertSame(DoclingParser::OCR, $replacement->parsed_with);
 
         // Refresh document to get updated file_contents
         $document->refresh();
 
         // The new file's name should appear in the document's file_contents
         $this->assertStringContainsString('julg.pdf', $document->file_contents);
+        $this->assertStringContainsString('Tuvastatud tekst', $document->file_contents);
         // The old file's name should no longer appear
         $this->assertStringNotContainsString('50k.pdf', $document->file_contents);
     }

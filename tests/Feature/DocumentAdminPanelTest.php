@@ -55,6 +55,21 @@ class DocumentAdminPanelTest extends TestCase
             ->assertDontSee('view.officeapps.live.com');
     }
 
+    public function test_docling_previews_keep_private_urls_and_show_escaped_ocr_text(): void
+    {
+        app(PortalAccess::class)->setOpen(false);
+        $this->doc->files()->first()->update(['parsed_with' => \App\Lib\Parser\DoclingParser::OCR]);
+        $this->doc->files()->create(['name' => 'scan.png', 'location' => 'K/scan.png',
+            'parsed_with' => \App\Lib\Parser\DoclingParser::OCR, 'contents' => 'Pärnu <script>bad()</script>']);
+        $this->doc->files()->create(['name' => 'memo.docx', 'location' => 'K/memo.docx',
+            'parsed_with' => \App\Lib\Parser\DoclingParser::class, 'contents' => 'Koosolek']);
+
+        $this->admin()->get(route('document', $this->doc))->assertOk()
+            ->assertSee('<iframe data-file-src=', false)->assertSee('<img data-file-src=', false)
+            ->assertSee('Pärnu <script>bad()</script>')->assertDontSee('<script>bad()</script>', false)
+            ->assertSee('Koosolek')->assertDontSee('view.officeapps.live.com');
+    }
+
     public function test_admins_see_every_admin_section_on_the_document_page(): void
     {
         DocumentStatusChange::create(['document_id' => $this->doc->id, 'occurred_at' => now(), 'to_status' => 'restricted', 'to_restriction' => 'AK', 'basis' => 'AvTS § 35 lg 1 p 12', 'personal_data' => true, 'http_status' => 200]);

@@ -391,11 +391,12 @@
                                             @else
                                                 <pre style="white-space: pre-wrap;">{{$file->contents}}</pre>
                                             @endif
-                                        @elseif($privateFiles && ($file->parsed_with === \App\Lib\Parser\DocxParser::class || $file->getExtension() === 'xlsx'))
+                                        @elseif($privateFiles && in_array($file->getExtension(), ['doc', 'docx', 'xlsx'], true))
                                             <p>Office’i faili vaatamiseks <a class="underline" href="{{ $fileUrl }}">laadi fail alla</a>.</p>
                                         @else
-                                        @switch($file->parsed_with)
-                                            @case(\App\Lib\Parser\AsiceParser::class)
+                                        @switch($file->getExtension())
+                                            @case('asice')
+                                            @case('bdoc')
                                                 <h3 class="text-bold mb-3">Digiallkirjad</h3>
                                                 <div class="mb-2 text-gray-400">Allkirjade kehtivust ei ole
                                                     kontrollitud.
@@ -409,34 +410,23 @@
                                                 @endforeach
 
                                                 @break
-                                            @case(\App\Lib\Parser\PdfParser::class)
+                                            @case('pdf')
                                                 <iframe {{ $privateFiles ? 'data-file-src' : 'src' }}="{{$fileUrl}}" style="width: 100%; height: 90vh"></iframe>
                                                 @break
-                                            @case(\App\Lib\Parser\DocxParser::class)
+                                            @case('doc')
+                                            @case('docx')
+                                            @case('xlsx')
                                                 <iframe
                                                     src="about:blank"
                                                     data-office-src="https://view.officeapps.live.com/op/view.aspx?src={!! urlencode($fileUrl) !!}"
                                                     class="office-iframe"
                                                     style="width: 100%; height: 90vh"></iframe>
                                                 @break
-                                            @case(\App\Lib\Parser\EmlParser::class)
-                                            @case(\App\Lib\Parser\RtfParser::class)
-                                            @case(\App\Lib\Parser\MsgParser::class)
-                                                @if($file->html)
-                                                    {!! clean($file->html, 'document_html') !!}
-                                                @else
-                                                    {!! nl2br(e($file->contents)) !!}
-                                                @endif
-                                                @break
                                             @default
-                                                @if($file->isImage())
+                                                @if($file->isImage() && !in_array($file->getExtension(), ['tif', 'tiff'], true))
                                                     <img {{ $privateFiles ? 'data-file-src' : 'src' }}="{{$fileUrl}}" alt="{{$file->name}}">
-                                                @elseif($file->getExtension() === 'xlsx')
-                                                    <iframe
-                                                        src="about:blank"
-                                                        data-office-src="https://view.officeapps.live.com/op/view.aspx?src={!! urlencode($fileUrl) !!}"
-                                                        class="office-iframe"
-                                                        style="width: 100%; height: 90vh"></iframe>
+                                                @elseif($file->html)
+                                                    {!! clean($file->html, 'document_html') !!}
                                                 @else
                                                     <pre style="white-space: pre-wrap;">{{$file->contents}}</pre>
                                                 @endif
@@ -445,14 +435,11 @@
                                         @endif
                                     </div>
                                     <div class="secondary-content" id="text-{{$file->id}}">
-                                        @switch($file->parsed_with)
-                                            @case(\App\Lib\Parser\PdfParser::class)
-                                                {!! clean($file->html, 'document_html') !!}
-                                                @break
-                                            @case(\App\Lib\Parser\DocxParser::class)
-                                                {!! nl2br(e($file->contents)) !!}
-                                                @break
-                                        @endswitch
+                                        @if($file->getExtension() === 'pdf' && $file->html)
+                                            {!! clean($file->html, 'document_html') !!}
+                                        @else
+                                            {!! nl2br(e($file->contents)) !!}
+                                        @endif
                                     </div>
                                 </div>
                             </x-bladewind.card>

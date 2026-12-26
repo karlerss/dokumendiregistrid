@@ -2,57 +2,45 @@
 
 namespace App\Lib\Parser;
 
-use App\Models\File;
-use App\Models\Signature;
 use Carbon\Carbon;
+use RuntimeException;
 
-class SignatureParser extends BaseParser
+class SignatureParser
 {
+    public function __construct(private string $path) {}
 
-    /**
-     * @inheritDoc
-     */
-    public function parse(?int $parentId = null): array
+    public function signatures(): array
     {
-        $contents = file_get_contents($this->path);
-        $doc = simplexml_load_string($contents);
+        $doc = simplexml_load_file($this->path, options: LIBXML_NONET);
+        if ($doc === false) {
+            throw new RuntimeException('Invalid signature XML.');
+        }
         $doc->registerXPathNamespace('ds', 'http://www.w3.org/2000/09/xmldsig#');
-        $doc->registerXPathNamespace('xades', 'http://uri.etsi.org/01903/v1.3.2#');
-
-        $keys = $doc->xpath('//asic:XAdESSignatures/ds:Signature/ds:KeyInfo/ds:X509Data/ds:X509Certificate');
-        $times = $doc->xpath('/asic:XAdESSignatures/ds:Signature/ds:Object/xades:QualifyingProperties/xades:SignedProperties/xades:SignedSignatureProperties/xades:SigningTime');
         $signatures = [];
-
-        foreach ($keys as $n => $key) {
-            $data = [];
-            $x509Data =
-                "-----BEGIN CERTIFICATE-----\n"
-                . str_replace("\n", '', (string)$key)
-                . "\n-----END CERTIFICATE-----";
-            info($x509Data);
-            $cert = openssl_x509_read($x509Data);
-            $certData = openssl_x509_parse($cert);
-            if (isset($certData['subject']['GN']) && isset($certData['subject']['SN'])) {
-                $data['name'] = $certData['subject']['GN'] . ' ' . $certData['subject']['SN'];
-            } else {
-                $data['name'] = $certData['subject']['CN'];
+        foreach ($doc->xpath('//ds:Signature') as $signature) {
+            $signature->registerXPathNamespace('ds', 'http://www.w3.org/2000/09/xmldsig#');
+            $certificate = $signature->xpath('./ds:KeyInfo/ds:X509Data/ds:X509Certificate')[0] ?? null;
+            $time = $signature->xpath('./ds:Object//*[local-name()="SigningTime"]')[0] ?? null;
+            if ($certificate === null || trim((string)$time) === '') {
+                throw new RuntimeException('Incomplete signature metadata.');
             }
-            $data['pno'] = $certData['subject']['serialNumber'];
-            $data['signing_time'] = Carbon::parse((string)$times[$n]);
-            $signatures[] = $data;
+            $pem = "-----BEGIN CERTIFICATE-----\n"
+                . chunk_split(preg_replace('/\s+/', '', (string)$certificate), 64, "\n")
+                . '-----END CERTIFICATE-----';
+            $subject = openssl_x509_parse($pem)['subject'] ?? null;
+            if (!$subject) {
+                throw new RuntimeException('Invalid signing certificate.');
+            }
+            $signatures[] = [
+                'name' => isset($subject['GN'], $subject['SN'])
+                    ? $subject['GN'] . ' ' . $subject['SN'] : $subject['CN'],
+                'pno' => $subject['serialNumber'] ?? '',
+                'signing_time' => Carbon::parse((string)$time)->toDateTimeString(),
+            ];
         }
-
-        $file = File::query()->find($parentId);
-
-        foreach ($signatures as $signature) {
-            $file->signatures()->save(new Signature([
-                'name' => $signature['name'],
-                'pno' => $signature['pno'],
-                'signing_time' => $signature['signing_time']
-            ]));
+        if (!$signatures) {
+            throw new RuntimeException('No readable signatures in the signature file.');
         }
-
-        return [];
-
+        return $signatures;
     }
 }

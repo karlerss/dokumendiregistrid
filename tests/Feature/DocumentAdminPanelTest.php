@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Lib\Compliance\Decider;
 use App\Lib\Compliance\ReviewQueue;
 use App\Models\ComplianceAction;
 use App\Models\Document;
@@ -11,6 +12,7 @@ use App\Models\File;
 use App\Models\Organisation;
 use App\Models\ReviewItem;
 use App\Models\TakedownRequest;
+use App\Models\User;
 use App\Support\PortalAccess;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
@@ -150,18 +152,49 @@ class DocumentAdminPanelTest extends TestCase
         $this->assertSame(0, ComplianceAction::count());
     }
 
-    public function test_reader_grant_tracks_the_file_visibility_redaction_and_live_account(): void
+    private function loginAsReaderWithFileSession(): User
     {
         app(PortalAccess::class)->setOpen(false);
-        $user = \App\Models\User::factory()->create()->assignRole('user');
+        $user = User::factory()->create()->assignRole('user');
         $this->post('/login', ['email' => $user->email, 'password' => 'password'])->assertRedirect('/');
         $this->withCookie(config('session.cookie'), session()->getId());
         $grant = $this->post('/_file-grant')->assertOk()->getContent();
         $token = $this->withToken($grant)->post('/_file-session')->assertNoContent()
             ->assertHeader('X-Portal-Access', 'reader')->headers->get('X-File-Session');
+        $this->withToken($token);
+
+        return $user;
+    }
+
+    public function test_reader_can_download_a_replacement_only_after_approval_with_its_exact_file_id_and_key(): void
+    {
+        $this->loginAsReaderWithFileSession();
+        $source = Storage::fake('replacement-input');
+        $source->put('reviewed.txt', 'Reviewed replacement');
+        $original = $this->doc->files()->sole();
+        [$replacement] = $original->replaceWith($source->path('reviewed.txt'));
+        $this->assertLessThan(0, $replacement->id);
+        $this->assertGreaterThanOrEqual(-9_007_199_254_740_991, $replacement->id);
+        $this->withHeader('X-File-Id', (string) $replacement->id)->withHeader('X-File-Key', $replacement->location)
+            ->get('/_file-session')->assertStatus(451);
+
+        app(Decider::class)->execute($this->doc->reviewItems()->latest('id')->firstOrFail(),
+            'keep', 'Reviewed the replacement', null, 'admin');
+        $this->get(route('document', $this->doc))->assertOk()->assertSee('?file_id='.$replacement->id);
+        $this->get('/_file-session')->assertNoContent();
+        foreach ([$original->id, abs($replacement->id), '-0'.abs($replacement->id), $replacement->id.'.0'] as $invalid) {
+            $this->withHeader('X-File-Id', (string) $invalid)->get('/_file-session')->assertStatus(451);
+        }
+        $this->withHeader('X-File-Id', (string) $replacement->id)->withHeader('X-File-Key', $original->location)
+            ->get('/_file-session')->assertStatus(451);
+    }
+
+    public function test_reader_grant_tracks_the_file_visibility_redaction_and_live_account(): void
+    {
+        $user = $this->loginAsReaderWithFileSession();
         $file = $this->doc->files()->sole();
 
-        $this->withToken($token)->get('/_file-session')->assertStatus(451);
+        $this->get('/_file-session')->assertStatus(451);
         $this->withHeader('X-File-Id', (string) $file->id)->withHeader('X-File-Key', 'wrong')->get('/_file-session')->assertStatus(451);
         $this->withHeader('X-File-Key', $file->location)->get('/_file-session')->assertNoContent();
         $file->update(['original_withheld' => true, 'redacted_location' => 'K/töö.pdf']);
@@ -202,11 +235,11 @@ class DocumentAdminPanelTest extends TestCase
 
     public function test_a_redaction_that_fails_reopens_its_item(): void
     {
-        // "Mari" is replaced as a word, but "Marimaa" still contains it: the
-        // redactor's leftover check fails and rolls the text step back.
-        File::create(['document_id' => $this->doc->id, 'name' => 'lisa.txt', 'location' => 'K/lisa.txt', 'contents' => 'Mari elab Marimaa talus.']);
+        // The placeholder itself contains this word. Verification must refuse it.
+        Storage::disk('r2')->put('K/lisa.txt', 'Mari elab siin, nimi eemaldatud.');
+        File::create(['document_id' => $this->doc->id, 'name' => 'lisa.txt', 'location' => 'K/lisa.txt', 'contents' => 'Mari elab siin, nimi eemaldatud.']);
 
-        $this->admin()->post(route('document.decide', $this->doc), ['decision' => 'redact', 'reason' => 'Eraisiku nimi.', 'strings' => 'Mari'])
+        $this->admin()->post(route('document.decide', $this->doc), ['decision' => 'redact', 'reason' => 'Eraisiku nimi.', 'strings' => 'eemaldatud'])
             ->assertSessionHas('success');
 
         $redaction = \App\Models\PiiRedaction::sole();
@@ -217,7 +250,7 @@ class DocumentAdminPanelTest extends TestCase
         $this->assertTrue($item->isOpen(), 'the decision did not take effect, so it is open again');
         $this->assertNull($item->decision);
         $failed = ComplianceAction::where('review_item_id', $item->id)->where('effect', 'redaction_failed')->sole();
-        $this->assertSame(['Mari'], $failed->result['leftover']);
+        $this->assertArrayNotHasKey('leftover', $failed->result);
         $this->assertTrue(ComplianceAction::where('review_item_id', $item->id)->where('effect', 'reopened')->exists());
     }
 
@@ -228,7 +261,12 @@ class DocumentAdminPanelTest extends TestCase
         $assessment->review(\App\Models\PiiAssessment::REVIEW_REDACTED, 'haldus');
         $item = app(\App\Lib\Compliance\ReviewQueue::class)->flag($this->doc, null, ReviewItem::SOURCE_PII, ReviewItem::PRIORITY_PII, null, null);
         $item->forceFill(['status' => 'decided', 'decision' => 'redact', 'decided_at' => now()])->save();
-        $redaction = \App\Models\PiiRedaction::create(['document_id' => $this->doc->id, 'assessment_id' => $assessment->id, 'applied_by' => 'haldus', 'plan' => [],
+        $decision = \App\Models\DocumentDecision::create([
+            'review_item_id' => $item->id, 'revision_id' => app(\App\Application\Documents\Revisions::class)->current($this->doc)->id,
+            'document_id' => $this->doc->id, 'decision' => 'redact', 'actor' => 'haldus', 'authority' => 'human',
+            'reason' => 'reviewed', 'outcome' => 'failed',
+        ]);
+        $redaction = \App\Models\PiiRedaction::create(['decision_id' => $decision->id, 'document_id' => $this->doc->id, 'assessment_id' => $assessment->id, 'applied_by' => 'haldus', 'plan' => [],
             'text_status' => 'failed', 'files_status' => 'skipped', 'log' => [['step' => 'text', 'outcome' => 'failed', 'leftover' => [['surface' => 'X', 'in' => []]]]]]);
 
         app(\App\Lib\Compliance\ReviewQueue::class)->reopenAfterFailedRedaction($redaction);

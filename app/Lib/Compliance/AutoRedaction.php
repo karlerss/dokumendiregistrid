@@ -31,7 +31,15 @@ class AutoRedaction
     public static function pending(): Builder
     {
         return PiiAssessment::query()
-            ->whereIn('id', PiiAssessment::query()->selectRaw('max(id)')->groupBy('document_id'))
+            ->whereIn('id', PiiAssessment::query()->selectRaw('max(id)')->currentVersion()
+                ->whereHas('extraction', fn($q) => $q->currentVersion()->done()->where('full_run', true)->whereNull('superseded_at'))
+                ->whereNotExists(fn($q) => $q->selectRaw('1')->from('document_heads')
+                    ->whereColumn('document_heads.document_id', 'pii_assessments.document_id')
+                    ->whereColumn('document_heads.current_id', '!=', 'pii_assessments.revision_id'))
+                ->groupBy('document_id'))
+            ->whereNotExists(fn($q) => $q->selectRaw('1')->from('document_decisions')
+                ->whereColumn('document_decisions.revision_id', 'pii_assessments.revision_id')
+                ->where('authority', 'human')->whereNull('superseded_at'))
             ->whereIn('band', self::BANDS)
             ->whereNull('reviewed_at')
             ->whereHas('document', fn($q) => $q->whereNull('removed_at'));

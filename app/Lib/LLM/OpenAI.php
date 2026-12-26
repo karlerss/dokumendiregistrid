@@ -44,7 +44,7 @@ class OpenAI implements AiProvider
         $content = $res->choices[0]->message->content ?? '';
         $data = json_decode($content, true);
         if (!is_array($data)) {
-            throw new \RuntimeException('Model returned non-JSON content: ' . mb_substr($content, 0, 200));
+            throw new InvalidModelResponse((int)($res->usage->promptTokens ?? 0), (int)($res->usage->completionTokens ?? 0));
         }
 
         return [

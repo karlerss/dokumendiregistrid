@@ -34,7 +34,7 @@ class ExtractDocumentPii implements ShouldQueue
         $extractor->run($extraction);
         $extraction->refresh();
         if (in_array($extraction->status, [PiiExtraction::STATUS_DONE, PiiExtraction::STATUS_TOO_LARGE], true)) {
-            AssessDocumentPii::dispatch($extraction->document_id);
+            AssessDocumentPii::dispatch($extraction->document_id, $extraction->id);
         }
     }
 }

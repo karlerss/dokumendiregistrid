@@ -172,6 +172,18 @@ class PiiPipelineTest extends TestCase
         $this->assertTrue($doc->fresh()->visible, 'extraction never changes visibility');
     }
 
+    private function authorized(Document $doc, array $plan): PiiRedaction
+    {
+        $item = app(\App\Lib\Compliance\ReviewQueue::class)->flag($doc, null, 'letter', 1);
+        $revision = app(\App\Application\Documents\Revisions::class)->current($doc);
+        $bound = app(\App\Application\Redaction\BuildRedactionPlan::class)->run($revision,
+            $plan['assessment_id'] ? PiiAssessment::findOrFail($plan['assessment_id']) : null,
+            $plan['assessment_id'] ? [] : array_column($plan['replacements'], 'surface'));
+        $decision = app(\App\Application\Decisions\RecordDecision::class)->run($revision, $item, 'redact', 'admin', 'review', 'human', $bound);
+        return PiiRedaction::create(['document_id' => $doc->id, 'applied_by' => 'admin', 'plan' => $bound,
+            'assessment_id' => $bound['assessment_id'], 'revision_id' => $revision->id, 'decision_id' => $decision->id]);
+    }
+
     public function test_assessment_planning_redaction_and_revert(): void
     {
         Queue::fake();
@@ -210,7 +222,14 @@ class PiiPipelineTest extends TestCase
             public function redact(string $inputPath, string $outputPath, array $forms): array
             {
                 file_put_contents($outputPath, '%PDF redacted');
-                return ['hits' => ['Mari Maasikas' => 2] + array_fill_keys($forms, 1), 'pages' => 1];
+                return ['hits' => ['Mari Maasikas' => 2] + array_fill_keys(array_column($forms, 'surface'), 1), 'pages' => 1, 'evidence' => [['regions' => []]]];
+            }
+
+            public function verify(string $path, array $forms, array $evidence): void
+            {
+                if (!str_starts_with(file_get_contents($path), '%PDF') || count($evidence) !== 1) {
+                    throw new \RuntimeException('Invalid fake PDF');
+                }
             }
 
             public function convertToPdf(string $inputPath, string $outputDir): string
@@ -223,7 +242,7 @@ class PiiPipelineTest extends TestCase
                 throw new \RuntimeException('not needed');
             }
         });
-        $redaction = PiiRedaction::create(['document_id' => $doc->id, 'assessment_id' => $assessment2->id, 'applied_by' => 'admin', 'plan' => $plan]);
+        $redaction = $this->authorized($doc, $plan);
         (new \App\Jobs\RedactDocument($redaction->id))->handle(app(Redactor::class));
 
         $redaction->refresh();
@@ -300,15 +319,18 @@ class PiiPipelineTest extends TestCase
         $this->assertSame(RedactionPlanner::ACTION_KEEP, $plan['files'][$doc->files()->first()->id]['action']);
 
         Process::fake(function ($process) {
+            if ($process->command[2] === '--verify') {
+                return Process::result(json_encode(['verified' => true, 'pages' => 1]));
+            }
             $name = file_get_contents($process->command[2]);
             file_put_contents($process->command[3], '%PDF candidate ' . $name);
             return Process::result(json_encode([
-                'verified' => $name !== 'unverified.pdf', 'pages' => 1,
+                'verified' => $name !== 'unverified.pdf', 'pages' => 1, 'evidence' => [['regions' => []]],
                 'hits' => ['Mari Maasikas' => in_array($name, ['scan.pdf', 'partial.pdf', 'unverified.pdf'], true) ? 1 : 0,
                     'Other file only' => 0],
             ]));
         });
-        $row = PiiRedaction::create(['document_id' => $doc->id, 'applied_by' => 'admin', 'plan' => $plan]);
+        $row = $this->authorized($doc, $plan);
         (new \App\Jobs\RedactDocument($row->id))->handle(app(Redactor::class));
         $this->assertSame(PiiRedaction::STATUS_PARTIAL, $row->refresh()->files_status, json_encode($row->log));
         foreach ($files as $name => $file) {
@@ -325,21 +347,14 @@ class PiiPipelineTest extends TestCase
         $this->assertCount(3, Storage::disk('r2')->allFiles(), 'Only two verified copies and the unrelated original');
     }
 
-    public function test_text_step_fails_and_rolls_back_when_a_form_survives(): void
+    public function test_incomplete_plan_cannot_modify_public_text(): void
     {
         $doc = $this->document();
-        $plan = [
-            'replacements' => [['subject_id' => 1, 'surface' => 'Maasikas', 'replacement' => 'M.', 'kind' => 'name']],
-            'files' => [], 'clear_ai_summary' => false,
-        ];
-        // "Maasikas" occurs in the file name as "M.Maasikas" — boundary replace handles it there,
-        // but simulate a leftover by making the plan's surface something that only partially matches.
-        $plan['replacements'][0]['surface'] = 'Mari Maasikas';
-        $doc->files->first()->update(['html' => '<p>Mari</p><p>Maasikas</p>']);
-        $redaction = PiiRedaction::create(['document_id' => $doc->id, 'applied_by' => 'admin', 'plan' => $plan]);
-        $ok = app(Redactor::class)->applyText($redaction);
-        $this->assertTrue($ok, 'html regenerated from contents; no leftover');
-        $this->assertStringNotContainsString('Maasikas', $doc->fresh()->files->first()->html);
+        $row = $this->authorized($doc, (new RedactionPlanner())->planFromStrings($doc, ['Mari Maasikas']));
+        $row->update(['plan' => array_replace($row->plan, ['files' => []])]);
+        app(Redactor::class)->execute($row);
+        $this->assertSame('failed', $row->fresh()->text_status);
+        $this->assertStringContainsString('Mari Maasikas', $doc->fresh()->files->first()->contents);
     }
 
     public function test_enqueue_redispatches_stale_redactions_once(): void

@@ -3,7 +3,9 @@
 namespace App\Lib\Compliance;
 
 use App\Lib\Pii\Assessor;
-use App\Lib\Pii\RedactionPlanner;
+use App\Application\Decisions\EvaluatePolicy;
+use App\Application\Documents\Revisions;
+use App\Application\Redaction\BuildRedactionPlan;
 use App\Models\Document;
 use App\Models\PiiAssessment;
 use App\Models\PiiRedaction;
@@ -52,7 +54,7 @@ class BatchRedaction
         $documentIds = collect($documentIds)->unique();
         $rows = [];
         $counts = ['redact' => 0, 'skipped' => 0, 'failed' => 0];
-        $planner = new RedactionPlanner();
+        $authority = $actor === AutoRedaction::ACTOR ? 'policy' : 'batch';
 
         // Fetch documents one by one rather than through a cursor: an open
         // cursor keeps a SQLite read snapshot alive, and the write lock a
@@ -66,16 +68,16 @@ class BatchRedaction
             if (!$document) {
                 continue;
             }
-            [$skip, $assessment, $plan] = $this->candidate($document, $planner, $bands, $includeReviewed);
-            $title = mb_strimwidth($document->title, 0, 60, '…');
+            [$skip, $assessment, $plan] = $this->candidate($document, $authority, $bands, $includeReviewed);
+            $revisionId = $assessment?->revision_id ?? '—';
             if ($skip) {
-                $rows[] = [$document->id, $title, '—', '—', '—', "jäetud vahele: $skip"];
+                $rows[] = [$document->id, $revisionId, '—', '—', '—', "jäetud vahele: $skip"];
                 $counts['skipped']++;
                 continue;
             }
 
             $files = collect($plan['files'])->countBy('action')->map(fn($n, $a) => "{$a}×{$n}")->implode(', ');
-            $row = [$document->id, $title, $assessment->band, count($plan['replacements']), $files];
+            $row = [$document->id, $revisionId, $assessment->band, count($plan['replacements']), $files];
             if (!$apply) {
                 $rows[] = [...$row, 'redigeeritakse'];
                 $counts['redact']++;
@@ -92,7 +94,7 @@ class BatchRedaction
                     $reference,
                     $assessment->recommendationLabel(),
                     ['assessment_id' => $assessment->id, 'personal_data' => true],
-                    [],
+                    ['authority' => $authority, 'preview_hash' => Revisions::digest($plan)],
                     $actor,
                 );
                 $rows[] = [...$row, 'järjekorras'];
@@ -112,13 +114,15 @@ class BatchRedaction
      *
      * @return array{0: ?string, 1: ?PiiAssessment, 2: ?array} [skip reason, assessment, plan]
      */
-    private function candidate(Document $document, RedactionPlanner $planner, array $bands, bool $includeReviewed): array
+    private function candidate(Document $document, string $authority, array $bands, bool $includeReviewed): array
     {
         if ($document->isRemoved()) {
             return ['dokument on eemaldatud', null, null];
         }
-        $extraction = Assessor::latestUsableExtraction($document);
-        $assessment = $extraction ? PiiAssessment::query()->where('extraction_id', $extraction->id)->latest('id')->first() : null;
+        $assessment = Assessor::currentAssessment($document);
+        if ($assessment && ($why = app(EvaluatePolicy::class)->rejection($document, $assessment, $authority))) {
+            return [$why, null, null];
+        }
         if (!$assessment || !in_array($assessment->band, $bands, true)) {
             return ['kehtiv hinnang pole enam valitud tasemel (' . ($assessment->band ?? 'puudub') . ')', null, null];
         }
@@ -130,7 +134,11 @@ class BatchRedaction
         if ($active) {
             return ['redigeerimine juba kehtib või käib', null, null];
         }
-        $plan = $planner->plan($document, $assessment, $extraction->subjects()->orderBy('id')->get());
+        try {
+            $plan = app(BuildRedactionPlan::class)->run(app(Revisions::class)->current($document), $assessment);
+        } catch (DecisionException $e) {
+            return [$e->getMessage(), null, null];
+        }
         if (($plan['replacements'] ?? []) === []) {
             return ['plaanis pole midagi asendada', null, null];
         }

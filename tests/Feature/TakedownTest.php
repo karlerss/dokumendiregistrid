@@ -12,6 +12,7 @@ use App\Models\Organisation;
 use App\Models\TakedownRequest;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class TakedownTest extends TestCase
@@ -387,6 +388,7 @@ class TakedownTest extends TestCase
         Mail::fake();
         \Illuminate\Support\Facades\Queue::fake();
         $document = $this->makeDocument();
+        Storage::disk('r2')->put('K/kiri.txt', 'Taotleja Mari Maasikas, Tamme 5.');
         \App\Models\File::create(['document_id' => $document->id, 'name' => 'kiri.txt', 'location' => 'K/kiri.txt', 'contents' => 'Taotleja Mari Maasikas, Tamme 5.']);
         $request = $document->takedownRequests()->create($this->storeData([
             'status' => TakedownRequest::STATUS_PENDING,

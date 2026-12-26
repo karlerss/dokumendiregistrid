@@ -2,7 +2,7 @@
 
 namespace App\Models;
 
-use App\Lib\Fetcher\AdrFetcher;
+use App\Application\Documents\StageReplacement;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -192,15 +192,7 @@ class Document extends Model
 
     public function reloadMetadata()
     {
-        $f = (new AdrFetcher($this->organisation));
-        [$data, $links, $relations] = $f->getPageData($this->url);
-        $this->restrictions()->delete();
-        [$props, $restrictions] = $f->getDocPropsFromData($this->original_id, $data);
-        $this->update($props);
-        foreach ($restrictions as $restriction) {
-            $this->restrictions()->create(['basis' => $restriction]);
-        }
-        $this->touch();
+        return app(StageReplacement::class)->refetch($this, metadataOnly: true);
     }
 
     public function destroyWithFiles()
@@ -210,20 +202,13 @@ class Document extends Model
         $this->delete();
     }
 
-    public function reindex()
+    public function reindex(bool $unhideAfterReview = false)
     {
         if ($this->isRemoved()) {
             throw new \RuntimeException("Document {$this->id} was removed by a compliance decision and cannot be re-fetched.");
         }
 
-        $this->deleteFiles();
-
-        $f = (new AdrFetcher($this->organisation));
-        [$data, $links, $relations] = $f->getPageData($this->url);
-        $newFiles = $f->downloadFiles($this->original_id, $links);
-        $this->files()->saveMany($newFiles);
-        $this->touch();
-        $this->ftsIndexSingle();
+        return app(StageReplacement::class)->refetch($this, unhideAfterReview: $unhideAfterReview);
     }
 
     public function ftsIndexSingle()

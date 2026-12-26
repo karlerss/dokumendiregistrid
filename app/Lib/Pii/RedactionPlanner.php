@@ -2,6 +2,8 @@
 
 namespace App\Lib\Pii;
 
+use App\Domain\Redaction\SurfaceMatcher;
+use App\Models\DocumentContent;
 use App\Models\Document;
 use App\Models\File;
 use App\Models\PiiAssessment;
@@ -26,6 +28,8 @@ class RedactionPlanner
 
     public const CODE_PLACEHOLDER = '[isikukood eemaldatud]';
     public const REMOVED_PLACEHOLDER = '[eemaldatud]';
+
+    public function __construct(private ?DocumentContent $inventory = null) {}
 
     private const CONVERTIBLE = ['docx', 'docm', 'doc', 'rtf', 'odt', 'xlsx', 'xlsm', 'xls', 'ods', 'pptx', 'odp'];
 
@@ -228,7 +232,7 @@ class RedactionPlanner
      *
      * @return array<string, array{name: string, action: string, reason: string}>
      */
-    private function fileActions(Document $document, array $replacements): array
+    public function fileActions(Document $document, array $replacements): array
     {
         $actions = [];
         if ($replacements === []) {
@@ -238,27 +242,52 @@ class RedactionPlanner
             return $actions;
         }
 
-        $surfaces = array_map(fn($r) => $r['surface'], $replacements);
-        $original = app(OriginalText::class);
-        foreach ($document->files as $file) {
-            /** @var File $file */
-            $g = new Grounding([
-                'body' => $file->contents,
-                'name' => $file->name,
-                'html' => Grounding::stripHtml($file->html),
-                // Mail headers, page text, office headers/footers/comments/
-                // cells: what the stored fields do not carry.
-                'source' => OriginalText::applies($file) ? $original->extra($file) : null,
-            ]);
-            $touched = false;
-            foreach ($surfaces as $s) {
-                if ($g->occurs($s)) {
-                    $touched = true;
-                    break;
+        $sources = [];
+        if ($this->inventory?->exists) {
+            $refs = $this->inventory->sources;
+            foreach ($this->inventory->surfaces as $key => $text) {
+                if ($id = $refs[$key]['file_id'] ?? null) {
+                    $sources[$id][$key] = $text;
                 }
+            }
+        }
+        foreach ($document->files as $file) {
+            $texts = $sources[$file->id] ?? [];
+            $texts['contents'] = $file->contents;
+            $texts['html'] = Grounding::stripHtml($file->html);
+            $texts['joined'] = html_entity_decode(strip_tags((string)$file->html), ENT_QUOTES | ENT_HTML5);
+            $texts['name'] = $file->name;
+            foreach ($file->signatures as $sig) {
+                $texts['signature:'.$sig->id] = $sig->name.' '.$sig->pno;
+            }
+            if (!$this->inventory?->exists && OriginalText::applies($file)) {
+                $texts['extra'] = app(OriginalText::class)->extra($file);
+            }
+            // Lack of readable evidence cannot establish that an original is safe.
+            $coverage = $this->inventory?->coverage['body:'.$file->id] ?? null;
+            $touched = ($this->inventory?->coverage['extra:'.$file->id] ?? null) === 'failed'
+                || in_array($coverage, ['needs_ocr', 'failed', 'unsupported'], true)
+                || ($coverage === 'empty' && $file->getExtension() === 'pdf');
+            $expected = [];
+            foreach ($replacements as $r) {
+                $pages = $body = 0;
+                foreach ($texts as $key => $text) {
+                    $n = SurfaceMatcher::count($text, $r['surface'], $r['kind']);
+                    $touched = $touched || $n > 0;
+                    if (str_starts_with($key, 'page:')) {
+                        $pages += $n;
+                    } elseif (in_array($key, ['contents','html','joined'], true) || str_starts_with($key, 'body:')) {
+                        $body = max($body, $n);
+                    }
+                }
+                $expected[$r['surface']] = max($pages, $body);
             }
             $ext = $file->getExtension();
 
+            if ($file->detached) {
+                $actions[$file->id] = ['name' => $file->name, 'action' => self::ACTION_WITHHOLD, 'reason' => 'sisaldab asendatud manust'];
+                continue;
+            }
             if ($file->isImage()) {
                 $actions[(string)$file->id] = ['name' => $file->name, 'action' => self::ACTION_WITHHOLD, 'reason' => 'pilt: sisu ei saa kontrollida'];
                 continue;
@@ -268,7 +297,7 @@ class RedactionPlanner
                 continue;
             }
             $actions[(string)$file->id] = match (true) {
-                $ext === 'pdf' => ['name' => $file->name, 'action' => self::ACTION_REDACT_PDF, 'reason' => 'PDF redigeeritakse ja kontrollitakse, vajadusel tekstituvastusega'],
+                $ext === 'pdf' => ['expected' => $expected, 'name' => $file->name, 'action' => self::ACTION_REDACT_PDF, 'reason' => 'PDF redigeeritakse ja kontrollitakse, vajadusel tekstituvastusega'],
                 in_array($ext, self::CONVERTIBLE, true) => ['name' => $file->name, 'action' => self::ACTION_CONVERT_AND_REDACT, 'reason' => 'teisendatakse PDF-iks ja redigeeritakse'],
                 MessageRenderer::renderable($file) => ['name' => $file->name, 'action' => self::ACTION_RENDER_AND_REDACT, 'reason' => 'kiri/veebileht esitatakse redigeeritud PDF-ina'],
                 $ext === 'txt' => ['name' => $file->name, 'action' => self::ACTION_REWRITE_TEXT, 'reason' => 'tekstifail kirjutatakse redigeerituna uuesti'],
@@ -299,70 +328,13 @@ class RedactionPlanner
         return $actions;
     }
 
-    /**
-     * Apply replacements to a string with letter/digit boundaries, so "Tamm"
-     * does not eat "Tammsaare". Inflected forms must be listed explicitly.
-     */
     public static function replaceAll(?string $text, array $replacements): ?string
     {
-        if ($text === null || $text === '') {
-            return $text;
-        }
-        foreach ($replacements as $r) {
-            $pattern = self::pattern($r['surface'], $r['kind'] ?? 'identifier');
-            $text = preg_replace($pattern, $r['replacement'], $text);
-        }
-        return $text;
+        return SurfaceMatcher::replaceAll($text, $replacements);
     }
 
-    /**
-     * Regex for a surface form: whitespace-tolerant, and bounded only where
-     * the form itself would otherwise run into more of the same: a form
-     * starting or ending with a letter may not continue into a letter, one
-     * starting or ending with a digit may not continue into a digit, and
-     * punctuation needs no boundary. Text extracted from PDFs often glues
-     * fields together ("48208160244Tagastamise", "Paul2,1"), so a code may
-     * touch a word and a name may touch a number.
-     *
-     * Name forms that are multi-word or reasonably long also swallow a
-     * trailing run of lowercase letters, so Estonian case endings ("Mari
-     * Maasikase", "Maasikasele") are covered without being listed. Short
-     * single-word forms stay strict so "Tamm" cannot eat "Tammsaare".
-     *
-     * E-mail addresses take in the rest of their local part (the extraction
-     * may have caught only its end) and have no right boundary: the domain
-     * is often glued to the next word ("…@gmail.comei saada").
-     */
     public static function pattern(string $surface, string $kind = 'identifier'): string
     {
-        $normalized = Grounding::normalize($surface);
-        $parts = preg_split('/\s+/u', $normalized);
-        $quoted = implode('\s+', array_map(fn($p) => preg_quote($p, '/'), $parts));
-
-        if (preg_match('/^[^\s@]+@[^\s@]+\.[^\s@]+$/u', $normalized)) {
-            return '/(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]*' . $quoted . '/u';
-        }
-
-        $left = self::boundary(mb_substr($normalized, 0, 1), behind: true);
-        $tolerant = $kind === 'name' && (count($parts) > 1 || mb_strlen($normalized) >= 6) && !preg_match('/\.$/u', $normalized);
-        $right = $tolerant && preg_match('/\p{L}$/u', $normalized)
-            ? '\p{Ll}*(?!\p{L})'
-            : self::boundary(mb_substr($normalized, -1), behind: false);
-
-        return '/' . $left . $quoted . $right . '/u';
-    }
-
-    /** Lookaround that stops a form from continuing into the same kind of character. */
-    private static function boundary(string $char, bool $behind): string
-    {
-        $class = match (true) {
-            (bool)preg_match('/\p{L}/u', $char) => '\p{L}',
-            (bool)preg_match('/\p{N}/u', $char) => '\p{N}',
-            default => null,
-        };
-        if ($class === null) {
-            return '';
-        }
-        return $behind ? "(?<!$class)" : "(?!$class)";
+        return SurfaceMatcher::pattern($surface, $kind);
     }
 }

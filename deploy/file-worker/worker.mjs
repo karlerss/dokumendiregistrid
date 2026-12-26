@@ -58,7 +58,9 @@ async function canRead(request) {
     const id = url.searchParams.get('file_id');
     // Bind verification to the exact R2 key. Never forward arbitrary query
     // parameters or client-supplied headers to the portal.
-    const headers = /^[1-9][0-9]{0,18}$/.test(id) ? {
+    // Approved replacements keep their negative, JavaScript-safe file IDs.
+    const validId = /^-?[1-9][0-9]{0,18}$/.test(id) && (!id.startsWith('-') || Number.isSafeInteger(Number(id)));
+    const headers = validId ? {
         'X-File-Id': id, 'X-File-Key': url.pathname.slice(1),
     } : {};
     return !!await verify(token, 'GET', headers);

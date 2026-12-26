@@ -46,6 +46,7 @@ class PiiAdminTest extends TestCase
             'organisation_id' => $this->org->id, 'url' => 'https://adr.rik.ee/som/dokument/1', 'original_id' => '1',
             'title' => 'Kiri Mari Maasikale', 'reference' => 'R', 'registration_date' => '2024-01-01', 'type' => 'Kiri', 'restriction' => 'Avalik',
         ]);
+        Storage::disk('r2')->put('x/kiri.pdf', '%PDF fixture');
         File::create(['document_id' => $doc->id, 'name' => 'kiri.pdf', 'location' => 'x/kiri.pdf', 'contents' => 'Tere Mari Maasikas, siin on pikem tekst mis ületab viiskümmend märki kindlasti.', 'parsed_with' => \App\Lib\Parser\PdfParser::class]);
         return $doc;
     }
@@ -175,6 +176,7 @@ class PiiAdminTest extends TestCase
         $this->assertSame(PiiAssessment::BAND_WARN, $this->assessed($warn)->band);
         $high = Document::create(['organisation_id' => $this->org->id, 'url' => 'https://adr.rik.ee/som/dokument/2', 'original_id' => '2',
             'title' => 'Teine', 'reference' => 'R', 'registration_date' => '2024-01-01', 'type' => 'Kiri', 'restriction' => 'Avalik']);
+        Storage::disk('r2')->put('x/k.pdf', '%PDF fixture');
         File::create(['document_id' => $high->id, 'name' => 'k.pdf', 'location' => 'x/k.pdf', 'contents' => 'Tere Mari Maasikas, siin on pikem tekst mis ületab viiskümmend märki kindlasti.']);
         $this->assessed($high)->forceFill(['band' => PiiAssessment::BAND_HIGH])->save();
 
@@ -281,6 +283,76 @@ class PiiAdminTest extends TestCase
 
         // Once redacted, the row no longer offers the button.
         $this->asAdmin()->get(route('pii.index', ['review' => 'all']))->assertOk()->assertDontSee(route('pii.redact', $inFilter));
+    }
+
+    private function failedAttempt(Document $doc): PiiRedaction
+    {
+        return $doc->piiRedactions()->create([
+            'applied_by' => 'admin', 'plan' => ['replacements' => [], 'files' => []],
+            'text_status' => PiiRedaction::STATUS_FAILED, 'files_status' => PiiRedaction::STATUS_SKIPPED,
+        ]);
+    }
+
+    private function requestFailedRemoval(Document $doc): \App\Jobs\RemoveFailedRedactions
+    {
+        Queue::fake();
+        $this->failedAttempt($doc);
+        $this->asAdmin()->from(route('pii.index'))->post(route('pii.removeFailed'), ['reason' => 'Review completed'])
+            ->assertSessionHas('success');
+        return Queue::pushed(\App\Jobs\RemoveFailedRedactions::class)->sole();
+    }
+
+    public function test_failed_removal_job_never_expands_its_selection_or_follows_a_new_failure(): void
+    {
+        $doc = $this->doc();
+        $job = $this->requestFailedRemoval($doc);
+        $this->failedAttempt($doc);
+        $other = $doc->replicate()->fill(['url' => 'https://example.test/other', 'original_id' => '2']);
+        $other->save();
+        $this->failedAttempt($other);
+
+        $job->handle(app(\App\Lib\Compliance\FailedRedactionRemoval::class));
+
+        $this->assertFalse($doc->fresh()->isRemoved());
+        $this->assertFalse($other->fresh()->isRemoved());
+        Storage::disk('r2')->assertExists('x/kiri.pdf');
+    }
+
+    public function test_human_keep_after_failed_removal_dispatch_survives_the_worker(): void
+    {
+        $doc = $this->doc();
+        $job = $this->requestFailedRemoval($doc);
+        app(\App\Lib\Compliance\AdminActions::class)->decide($doc, 'keep', 'Reviewed', 'haldus', 3, null, 'Reviewed');
+
+        $job->handle(app(\App\Lib\Compliance\FailedRedactionRemoval::class));
+
+        $this->assertFalse($doc->fresh()->isRemoved());
+        $this->assertSame('keep', $doc->reviewItems()->sole()->decision);
+        Storage::disk('r2')->assertExists('x/kiri.pdf');
+    }
+
+    public function test_staged_revision_blocks_a_previously_requested_failed_removal(): void
+    {
+        $doc = $this->doc();
+        $job = $this->requestFailedRemoval($doc);
+        $revisions = app(\App\Application\Documents\Revisions::class);
+        $base = $revisions->current($doc);
+        $next = $revisions->stage($doc, $base, $base->files, ['title' => 'New title'] + $base->metadata);
+
+        $job->handle(app(\App\Lib\Compliance\FailedRedactionRemoval::class));
+
+        $this->assertFalse($doc->fresh()->isRemoved());
+        $this->assertSame($next->id, $revisions->current($doc)->id);
+        Storage::disk('r2')->assertExists('x/kiri.pdf');
+    }
+
+    public function test_legacy_failed_removal_job_without_pinned_selection_does_nothing(): void
+    {
+        $doc = $this->doc();
+        $this->failedAttempt($doc);
+        (new \App\Jobs\RemoveFailedRedactions('Old job'))->handle(app(\App\Lib\Compliance\FailedRedactionRemoval::class));
+        $this->assertFalse($doc->fresh()->isRemoved());
+        Storage::disk('r2')->assertExists('x/kiri.pdf');
     }
 
     public function test_remove_failed_button_removes_only_documents_whose_latest_redaction_failed(): void

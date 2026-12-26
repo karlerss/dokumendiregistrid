@@ -24,18 +24,30 @@ class RemoveFailedRedactions implements ShouldQueue
     // Jobs queued before named accounts were introduced have no actor field.
     public string $actor = BatchRedaction::ACTOR;
 
+    // A serialized job from before selection pinning has no authority to remove anything.
+    public ?array $selection = null;
+
     public function __construct(
         public string $reason,
         public ?string $reference = null,
         string $actor = BatchRedaction::ACTOR,
+        ?array $selection = null,
     )
     {
         $this->actor = $actor;
+        $this->selection = $selection;
     }
 
     public function handle(FailedRedactionRemoval $removal): void
     {
-        $result = $removal->run($this->reason, $this->reference, $this->actor);
+        if (!$this->selection) {
+            ComplianceAction::create([
+                'effect' => 'batch_removal_skipped', 'actor' => $this->actor,
+                'result' => ['error' => 'Missing pinned selection'],
+            ]);
+            return;
+        }
+        $result = $removal->run($this->selection, $this->reason, $this->reference, $this->actor);
 
         ComplianceAction::create([
             'effect' => 'batch_removal_completed',

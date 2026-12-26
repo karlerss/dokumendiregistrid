@@ -1,8 +1,8 @@
 # Modular document processing and redaction
 
-**Status** — Proposed backend work following the review of commit `e48e2ef` in
-[PR #3](https://github.com/karlerss/dokumendiregistrid/pull/3). The commands,
-tables and actions below describe the target design. UI work is out of scope.
+**Status** — Backend implemented following the review of commit `e48e2ef` in
+[PR #3](https://github.com/karlerss/dokumendiregistrid/pull/3). See the [operator guide](README.md#document-processing-and-personal-data)
+for deployment, commands and recovery. UI work is out of scope.
 
 The goal is to run any stage independently against known inputs, inspect its
 result and reuse it in a larger workflow. An operator should be able to OCR one
@@ -139,7 +139,9 @@ implementations such as `Rules`, `Grounding`, `PersonalCode`, `AiProvider` and
 | `RevertRedaction` | Active publication and authorized actor | Restored revision and audit record |
 
 Manual strings can go directly to planning without a model call. KEEP requires
-no generation. REMOVE follows its own irreversible, explicitly authorized
+no generation and releases a verified staged replacement automatically.
+A successful reviewer KEEP or REDACT also unhides a document refetched from
+a public registry recheck if the source remains public. REMOVE follows its own irreversible, explicitly authorized
 workflow. Prepare a preview before authorizing a redaction and bind the decision
 to that exact plan. Reject it if the revision or affected file set changes.
 

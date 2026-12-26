@@ -31,6 +31,16 @@ class PiiRedaction extends Model
         return $this->belongsTo(Document::class);
     }
 
+    public function revision()
+    {
+        return $this->belongsTo(DocumentRevision::class, 'revision_id');
+    }
+
+    public function decision()
+    {
+        return $this->belongsTo(DocumentDecision::class, 'decision_id');
+    }
+
     public function assessment()
     {
         return $this->belongsTo(PiiAssessment::class, 'assessment_id');
@@ -49,6 +59,18 @@ class PiiRedaction extends Model
     public function isInProgress(): bool
     {
         return !$this->isReverted() && ($this->text_status === self::STATUS_PENDING || $this->files_status === self::STATUS_PENDING);
+    }
+
+    /** Call under the document lock. Private work on a superseded plan can never be published. */
+    public static function supersedePending(int $revisionId): void
+    {
+        $rows = self::where('revision_id', $revisionId)->whereNotNull('decision_id')
+            ->whereNull('reverted_at')->where('text_status', self::STATUS_PENDING)->get();
+        foreach ($rows as $row) {
+            $row->appendLog('authorization', 'superseded');
+            $row->forceFill(['text_status' => self::STATUS_FAILED, 'files_status' => self::STATUS_SKIPPED])->save();
+            $row->decision?->update(['outcome' => 'superseded', 'superseded_at' => now()]);
+        }
     }
 
     public function appendLog(string $step, string $outcome, array $extra = []): void

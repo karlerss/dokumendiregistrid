@@ -1,0 +1,11 @@
+[
+  ["Tamm", "name", "Tamm, Tammsaare ja Tamm2", "[X], Tammsaare ja [X]2"],
+  ["Mari Maasikas", "name", "Mari\u200bMaasikasele. Mari\n  Maasikas", "[X]. [X]"],
+  ["Õunapuu", "name", "O\u0303unapuule ja Õunapuu", "[X] ja [X]"],
+  ["Jüri Õun", "name", "Jüri Õun. Jüri Õunale.", "[X]. [X]."],
+  ["EE9378", "identifier", "EE9378Makse, EE93780", "[X]Makse, EE93780"],
+  ["123456", "personal_code", "A123456B 0123456", "A[X]B 0123456"],
+  ["mari@example.ee", "identifier", "t.mari@example.eejne", "[X]jne"],
+  ["Mari Maasikas", "name", "Mari <b>Maasikas</b>", "[X]", "html"],
+  ["Maasikas", "name", "Maa<b>si</b>kas", "[X]", "html"]
+]

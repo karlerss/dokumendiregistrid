@@ -142,16 +142,20 @@ test('reader verification uses the exact object path and file ID, excluding othe
     t.mock.method(globalThis, 'fetch', async (url, options) => {
         if (url === portal + '/_file-access') return new Response(null, {status: 451});
         seen.push(options.headers);
-        return options.headers['X-File-Id'] === '42'
+        return ['42', '-9007199254740991'].includes(options.headers['X-File-Id'])
             ? new Response(null, {status: 204, headers: {'X-Portal-Access': 'reader'}})
             : new Response(null, {status: 451});
     });
-    const file = new Request('https://adr-docs.karlerss.com/K/t%C3%B6%C3%B6.pdf?file_id=42&q=private', {headers});
-    const result = await worker.fetch(file, {FILES: {get: async key => ({
-        size: 5, body: key, httpEtag: '"a"', writeHttpMetadata() {},
-    })}});
-    assert.equal(await result.text(), 'K/töö.pdf');
-    assert.deepEqual(seen[0], {Authorization: 'Bearer ' + token, 'X-File-Key': 'K/t%C3%B6%C3%B6.pdf', 'X-File-Id': '42'});
-    assert.equal((await worker.fetch(request({headers}), {})).status, 451);
-    assert.deepEqual(seen[1], {Authorization: 'Bearer ' + token});
+    const file = id => new Request('https://adr-docs.karlerss.com/K/t%C3%B6%C3%B6.pdf?file_id=' + id + '&q=private', {headers});
+    for (const id of ['42', '-9007199254740991']) {
+        const result = await worker.fetch(file(id), {FILES: {get: async key => ({
+            size: 5, body: key, httpEtag: '"a"', writeHttpMetadata() {},
+        })}});
+        assert.equal(await result.text(), 'K/töö.pdf');
+        assert.deepEqual(seen.shift(), {Authorization: 'Bearer ' + token, 'X-File-Key': 'K/t%C3%B6%C3%B6.pdf', 'X-File-Id': id});
+    }
+    for (const id of ['', '-0', '-042', '--42', '-4.2', '-42e0', '%2B42', '-9007199254740992']) {
+        assert.equal((await worker.fetch(file(id), {})).status, 451);
+        assert.deepEqual(seen.shift(), {Authorization: 'Bearer ' + token});
+    }
 });

@@ -2,28 +2,98 @@
 
 namespace Tests\Feature;
 
+use App\Application\Detection\BuildDocumentContent;
+use App\Application\Documents\Revisions;
+use App\Application\Parsing\RunOcr;
+use App\Domain\Parsing\PageReader;
+use App\Lib\Compliance\DecisionException;
+use App\Lib\Compliance\Decider;
 use App\Lib\Parser\AsiceParser;
 use App\Lib\Parser\DoclingParser;
 use App\Models\Document;
 use App\Models\File;
+use App\Models\FileParseResult;
 use App\Models\Organisation;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class ReplaceFileTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // Keep the worker-level pixel and coordinate checks in test_parse_pages.py.
+        $this->app->instance(PageReader::class, new class implements PageReader {
+            public int $ocrCalls = 0;
+
+            public function read(string $path, array $pages = [], array $languages = []): array
+            {
+                if ($languages) {
+                    $this->ocrCalls++;
+                    return ['count' => 1, 'pages' => [1 => [
+                        'text' => 'Recognized content', 'status' => 'ok', 'words' => [],
+                    ]]];
+                }
+                $heading = str_ends_with($path, '.pdf') ? 'Digital heading' : '';
+                return ['count' => 1, 'pages' => [1 => [
+                    'text' => $heading, 'status' => 'needs_ocr', 'words' => [],
+                ]]];
+            }
+        });
+    }
+
     /**
      * Copy a fixture file to a temp path so the original is not affected.
      */
     private function tempCopy(string $fixturePath): string
     {
-        $tmp = sys_get_temp_dir() . '/' . basename($fixturePath);
-        copy($fixturePath, $tmp);
-        return $tmp;
+        $disk = Storage::fake('replacement-input');
+        $disk->put(basename($fixturePath), file_get_contents($fixturePath));
+        return $disk->path(basename($fixturePath));
+    }
+
+    private function release(Document $document): void
+    {
+        $revision = app(Revisions::class)->current($document);
+        $this->assertTrue($revision->staged);
+        $this->assertNotSame($revision->id, app(Revisions::class)->head($document->id)->published_id);
+        $content = app(BuildDocumentContent::class)->handle($revision);
+        foreach ($revision->files as $id => $file) {
+            if ($content->coverage["body:$id"] === 'needs_ocr') {
+                app(RunOcr::class)->run($revision, $id);
+            }
+        }
+        $this->assertTrue(app(BuildDocumentContent::class)->handle($revision)->complete);
+        app(Decider::class)->execute($document->reviewItems()->latest('id')->firstOrFail(),
+            'keep', 'Reviewed the replacement', null, 'admin');
+        $this->assertSame($revision->id, app(Revisions::class)->head($document->id)->published_id);
+    }
+
+    private function assertIncompleteUntilOcr(Document $document, File $file): void
+    {
+        $revision = app(Revisions::class)->current($document);
+        $content = app(BuildDocumentContent::class)->handle($revision);
+        $this->assertFalse($content->complete);
+        $this->assertSame('needs_ocr', $content->coverage["page:{$file->id}:1"]);
+        $this->assertSame(0, app(PageReader::class)->ocrCalls);
+        $this->assertSame('parse', FileParseResult::sole()->stage);
+        try {
+            app(Decider::class)->execute($document->reviewItems()->latest('id')->firstOrFail(),
+                'keep', 'Reviewed the replacement', null, 'admin');
+            $this->fail('A readable heading cannot establish complete page coverage.');
+        } catch (DecisionException $e) {
+            $this->assertStringContainsString('coverage', $e->getMessage());
+        }
+        Storage::disk('r2')->assertMissing($file->location);
+        $this->assertDatabaseCount('document_decisions', 0);
+        $this->artisan('documents:ocr', ['document' => $document->id, '--file' => $file->id])->assertSuccessful();
+        $this->assertSame(1, app(PageReader::class)->ocrCalls);
+        $this->assertTrue(app(BuildDocumentContent::class)->handle($revision)->complete);
     }
 
     private function createDocumentWithAsiceFiles(): Document
@@ -72,6 +142,15 @@ class ReplaceFileTest extends TestCase
         // Replace the child PDF with a different PDF
         $newFiles = $pdfChild->replaceWith($this->tempCopy(base_path('tests/__fixtures/pii_ex/julg.pdf')));
 
+        $this->assertNotNull(File::find($oldPdfId));
+        Storage::disk('r2')->assertExists($pdfChild->location);
+        Storage::disk('r2')->assertMissing($newFiles[0]->location);
+        Storage::disk('r2_private')->assertExists($newFiles[0]->original_private_location);
+        $this->assertNotEmpty($newFiles[0]->contents); // PDFBox fallback read the digital layer.
+        $this->assertIncompleteUntilOcr($document, $newFiles[0]);
+        $this->release($document);
+        $this->assertSame(1, app(PageReader::class)->ocrCalls);
+        Storage::disk('r2')->assertExists($newFiles[0]->location);
         // Old file should be deleted
         $this->assertNull(File::find($oldPdfId));
 
@@ -84,8 +163,10 @@ class ReplaceFileTest extends TestCase
         // New file should belong to the document
         $this->assertEquals($document->id, $newFile->document_id);
 
-        // Document should still have the asice file
-        $this->assertNotNull(File::find($asiceFile->id));
+        // The signed bytes still contain the old attachment.
+        $this->assertTrue($asiceFile->fresh()->isWithheld());
+        Storage::disk('r2')->assertMissing($asiceFile->location);
+        Storage::disk('r2_private')->assertExists($asiceFile->location);
     }
 
     /** @test */
@@ -101,6 +182,10 @@ class ReplaceFileTest extends TestCase
         // Replace the root asice file — this should also delete its children
         $newFiles = $asiceFile->replaceWith($this->tempCopy(base_path('tests/__fixtures/pii_ex/julg.pdf')));
 
+        $this->assertSame($oldTotalFiles, $document->files()->count());
+        $this->assertSame($childCount, File::where('parent_id', $oldAsiceId)->count());
+        Storage::disk('r2')->assertMissing($newFiles[0]->location);
+        $this->release($document);
         // Old asice and its children should be deleted
         $this->assertNull(File::find($oldAsiceId));
         $this->assertEquals(0, File::where('parent_id', $oldAsiceId)->count());
@@ -130,7 +215,12 @@ class ReplaceFileTest extends TestCase
 
         [$replacement] = $pdfChild->replaceWith($this->tempCopy(base_path('tests/__fixtures/pii_ex/julg.pdf')));
         $this->assertSame(DoclingParser::OCR, $replacement->parsed_with);
+        $this->assertSame('Tuvastatud tekst', $replacement->contents);
+        $this->assertIncompleteUntilOcr($document, $replacement);
 
+        $this->assertStringContainsString('50k.pdf', $document->fresh()->file_contents);
+        $this->assertStringNotContainsString('Tuvastatud tekst', $document->fresh()->file_contents);
+        $this->release($document);
         // Refresh document to get updated file_contents
         $document->refresh();
 
@@ -139,6 +229,29 @@ class ReplaceFileTest extends TestCase
         $this->assertStringContainsString('Tuvastatud tekst', $document->file_contents);
         // The old file's name should no longer appear
         $this->assertStringNotContainsString('50k.pdf', $document->file_contents);
+    }
+
+    public function test_staged_image_without_page_evidence_cannot_be_released_on_aggregate_text(): void
+    {
+        $document = $this->createDocumentWithAsiceFiles();
+        config(['services.docling.url' => 'http://docling.test']);
+        Http::fake(['docling.test/*' => Http::response([
+            'status' => 'success', 'document' => ['text_content' => 'Recognized content'],
+        ])]);
+        $disk = Storage::fake('replacement-input');
+        $disk->put('scan.png', 'synthetic image');
+        [$image] = $document->rootFiles()->sole()->replaceWith($disk->path('scan.png'));
+        $this->assertSame('Recognized content', $image->contents);
+        $revision = app(Revisions::class)->current($document);
+        // Model interruption immediately after staging and before page inspection.
+        FileParseResult::query()->delete();
+        $content = app(BuildDocumentContent::class)->handle($revision);
+        $this->assertFalse($content->complete);
+        $this->assertSame('needs_ocr', $content->coverage["body:{$image->id}"]);
+        $this->artisan('documents:parse', ['document' => $document->id, '--file' => $image->id])->assertSuccessful();
+        $this->assertIncompleteUntilOcr($document, $image);
+        $this->release($document);
+        $this->assertSame(1, app(PageReader::class)->ocrCalls);
     }
 
     /** @test */
@@ -174,7 +287,10 @@ class ReplaceFileTest extends TestCase
             ]);
 
         $response->assertRedirect();
-        $response->assertSessionHas('success', 'File replaced successfully');
+        $response->assertSessionHas('success', 'Replacement staged for review');
+        $this->assertNotNull(File::find($oldPdfId));
+        $this->assertStringNotContainsString('julg.pdf', $document->fresh()->file_contents);
+        $this->release($document);
 
         // Old file should be gone
         $this->assertNull(File::find($oldPdfId));

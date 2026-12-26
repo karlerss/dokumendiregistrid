@@ -14,7 +14,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
 
 #[Name('decide')]
-#[Description('Close one review item with remove, redact or keep. A reason is always required; for "keep" it is the case-specific legitimate-interest assessment. "remove" deletes every stored copy of the files plus the text (irreversible). "redact" replaces personal data in the text and metadata and replaces affected files with redacted copies (PDFs are redacted in place; .docx/.odt/.pptx converted to PDF and redacted; spreadsheets redacted cell by cell, then converted; .eml/.msg/.html rendered to a redacted PDF; images and signed containers withheld); it uses the PII assessment\'s plan, or `strings` if given, and can be reverted in /haldus/isikuandmed. Redacting a document that is already redacted replaces that redaction with one that removes both the earlier and the new strings; list only the new ones. For remove and redact, call first without confirm to get the plan and plan_id, then again with confirm=true and that plan_id. "keep" takes effect immediately and changes nothing public.')]
+#[Description('Close one review item with remove, redact or keep. A reason is always required; for "keep" it is the case-specific legitimate-interest assessment. "remove" deletes every stored copy of the files plus the text (irreversible). "redact" replaces personal data in the text and metadata and replaces affected files with redacted copies (PDFs are redacted in place; .docx/.odt/.pptx converted to PDF and redacted; spreadsheets redacted cell by cell, then converted; .eml/.msg/.html rendered to a redacted PDF; images and signed containers withheld); it uses the PII assessment\'s plan, or `strings` if given, and can be reverted in /haldus/isikuandmed. Redacting a document that is already redacted replaces that redaction with one that removes both the earlier and the new strings; list only the new ones. For remove, redact and a KEEP that releases a staged replacement, call first without confirm to get the plan and plan_id, then again with confirm=true and that plan_id. "keep" takes effect immediately for an unchanged publication. Confirming a staged KEEP releases the verified replacement automatically.')]
 #[IsDestructive]
 class DecideTool extends ComplianceTool
 {
@@ -38,8 +38,10 @@ class DecideTool extends ComplianceTool
         }
 
         try {
-            if ($data['decision'] !== ReviewItem::DECISION_KEEP && empty($data['confirm'])) {
+            if (empty($data['confirm'])) {
                 $plan = $decider->plan($item, $data['decision'], $options);
+            }
+            if (isset($plan) && ($data['decision'] !== ReviewItem::DECISION_KEEP || $plan['effects']['public_change'] !== 'none')) {
                 unset($plan['effects']['plan']);
                 return Response::structured(['dry_run' => true] + $plan + [
                     'next' => 'To carry this out, call decide again with the same arguments plus confirm=true and this plan_id.',

@@ -2,7 +2,9 @@
 
 namespace App\Lib\Pii;
 
+use App\Domain\Redaction\SurfaceMatcher;
 use App\Models\Document;
+use Illuminate\Support\Facades\DB;
 use App\Models\DocumentRemoteState;
 use App\Models\DocumentStatusChange;
 use App\Models\PiiAssessment;
@@ -111,7 +113,7 @@ class LegitimateInterest
         $subjects = $extraction->subjects()->orderBy('id')->get();
         $kept = $subjects->filter(fn(PiiSubject $s) => $s->isKeep());
         $minimised = $subjects->reject(fn(PiiSubject $s) => $s->isKeep());
-        $redaction = PiiRedaction::query()->where('document_id', $document->id)->whereNull('reverted_at')->latest('id')->first();
+        $redaction = $document->activePiiRedaction();
         $remote = $document->remoteState;
         $flags = $extraction->flags ?? [];
         $sensitive = $this->labels(Flags::ofKind(array_merge($flags, ...$subjects->map(fn($s) => $s->subject_flags ?? [])->all()), Flags::KIND_SENSITIVITY));
@@ -120,6 +122,9 @@ class LegitimateInterest
         $redacted = $redaction && $redaction->text_status === PiiRedaction::STATUS_APPLIED;
         $changes = DocumentStatusChange::query()->where('document_id', $document->id)->orderBy('occurred_at')->get();
         $decision = ReviewItem::query()->where('document_id', $document->id)->where('status', ReviewItem::STATUS_DECIDED)
+            ->when($redaction?->decision?->review_item_id, fn($q, $id) => $q->whereKey($id),
+                fn($q) => $q->when($assessment->revision_id, fn($q, $id) => $q->where(fn($sub) =>
+                    $sub->where('revision_id', $id)->orWhereNull('revision_id'))))
             ->latest('decided_at')->first();
         $this->text = ['interest' => self::MATTER_LABELS[$extraction->matter] ?? self::MATTER_LABELS['OTHER'],
             'redaction' => $redaction, 'decision' => $decision];
@@ -127,7 +132,8 @@ class LegitimateInterest
         $this->text['outcome'] = $outcome;
 
         // Summaries and recorded reasons can repeat the extracted names and codes.
-        $replacements = [];
+        $replacements = array_values(array_filter($redaction?->plan['replacements'] ?? [],
+            fn($r) => isset($r['surface'], $r['replacement']) && trim($r['surface']) !== ''));
         foreach ($minimised as $subject) {
             foreach (array_filter(array_merge([$subject->name], $subject->verifiedForms())) as $form) {
                 $replacements[] = ['surface' => $form, 'replacement' => $this->initials($subject), 'kind' => 'name'];
@@ -175,11 +181,39 @@ class LegitimateInterest
      */
     public function forPublic(Document $document): ?array
     {
-        if ($document->isRemoved() || !$document->latestPiiAssessment?->isReviewed()) {
+        if ($document->isRemoved()) {
             return null;
         }
-        $lia = $this->assess($document);
-        return $lia && in_array($lia['outcome'], [self::PASS, self::PASS_REDACTED], true) ? $lia : null;
+        $published = DB::table('document_heads')->where('document_id', $document->id)->value('published_id');
+        $live = $document->activePiiRedaction();
+        $assessment = $document->piiAssessments()->when($published, fn($q) => $q->where('revision_id', $published))
+            ->when($live?->assessment_id, fn($q, $id) => $q->whereKey($id))
+            ->whereNotNull('reviewed_at')->whereHas('extraction', fn($q) => $q->whereNull('superseded_at')->where('full_run', true))
+            ->currentVersion()->latest('id')->first();
+        if (!$assessment?->isReviewed() || $assessment->extraction?->hasPartialEvidence()) {
+            return null;
+        }
+        if ($assessment->review_action === PiiAssessment::REVIEW_REDACTED && !$live) {
+            return null;
+        }
+        try {
+            $lia = $this->assess((clone $document)->setRelation('latestPiiAssessment', $assessment));
+            if (!$lia || !in_array($lia['outcome'], [self::PASS, self::PASS_REDACTED], true)) {
+                return null;
+            }
+            $replacements = $live?->plan['replacements'] ?? [];
+            array_walk_recursive($lia, function (&$value) use ($replacements) {
+                if (is_string($value)) {
+                    $value = SurfaceMatcher::replaceAll($value, $replacements);
+                    if (SurfaceMatcher::contains($value, $replacements)) {
+                        throw new \RuntimeException('Explanation failed verification.');
+                    }
+                }
+            });
+            return $lia;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     private function outcome(PiiAssessment $assessment, Collection $kept, Collection $minimised, ?PiiRedaction $redaction, bool $redacted, ?DocumentRemoteState $remote, Collection $changes, ?ReviewItem $decision, array $flags, array $sensitive): array

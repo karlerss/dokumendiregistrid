@@ -2,7 +2,7 @@
 
 namespace App\Models;
 
-use App\Lib\Parser\FileParser;
+use App\Application\Documents\StageReplacement;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
@@ -95,31 +95,10 @@ class File extends Model
         app(\App\Lib\CdnPurge::class)->keys($purge);
     }
 
-    /**
-     * Replace this file with a new uploaded file.
-     * Deletes this file and its children (db + remote), parses the new file,
-     * preserves the parent_id, and reindexes the document.
-     *
-     * @param string $newFilePath Path to the new file on disk
-     * @return File[] The newly created files
-     */
+    /** @return File[] Staged snapshots pending verification and a decision. */
     public function replaceWith(string $newFilePath): array
     {
-        $document = $this->document;
-        $parentId = $this->parent_id;
-
-        // Delete this file and all its children
-        $this->delete();
-
-        $parsed = FileParser::forPath($newFilePath)->parse($parentId);
-
-        // Associate new files with the document
-        $document->files()->saveMany($parsed);
-
-        // Reindex the document FTS
-        $document->ftsIndexSingle();
-
-        return $parsed;
+        return app(StageReplacement::class)->replace($this, $newFilePath);
     }
 
     public function isImage()

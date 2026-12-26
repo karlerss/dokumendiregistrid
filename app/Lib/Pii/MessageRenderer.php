@@ -2,6 +2,8 @@
 
 namespace App\Lib\Pii;
 
+use App\Application\Redaction\RedactText;
+use App\Domain\Redaction\SurfaceMatcher;
 use App\Models\File;
 use Dompdf\Dompdf;
 use Dompdf\Options;
@@ -39,19 +41,19 @@ class MessageRenderer
      * @param array<int, array{surface: string, replacement: string, kind?: string}> $replacements
      * @throws \RuntimeException when a planned string survives
      */
-    public function render(File $file, array $replacements): string
+    public function render(File $file, array $replacements, ?string $originalBytes = null): string
     {
         $headers = [];
         $ext = $file->getExtension();
 
         if ($ext === 'eml') {
-            $headers = $this->original->emlHeaders($this->original->bytes($file));
-            $body = $file->html ?: Redactor::htmlFromText($file->contents);
+            $headers = $this->original->emlHeaders(($originalBytes ?? $this->original->bytes($file)));
+            $body = $file->html ?: RedactText::htmlFromText($file->contents);
         } elseif ($ext === 'msg') {
             // extract_msg's message.html already carries From/Sent/To/Subject.
-            $body = $file->html ?: Redactor::htmlFromText($file->contents);
+            $body = $file->html ?: RedactText::htmlFromText($file->contents);
         } else {
-            $body = $file->contents ? Redactor::htmlFromText($file->contents) : $this->original->bytes($file);
+            $body = $file->contents ? RedactText::htmlFromText($file->contents) : ($originalBytes ?? $this->original->bytes($file));
         }
 
         $headerHtml = '';
@@ -61,11 +63,13 @@ class MessageRenderer
         }
 
         $bodyHtml = $this->sanitise($body, $replacements);
-        if ($this->leftovers(Grounding::stripHtml($bodyHtml) ?? '', $replacements)) {
+        if (SurfaceMatcher::containsHtml($bodyHtml, $replacements)) {
             // A form split across tags (<b>Mari</b> Maasikas) escapes text-node
             // replacement; fall back to the plain text, replaced as a whole.
             // Start from the sanitised markup so dropped elements stay dropped.
-            $bodyHtml = Redactor::htmlFromText(RedactionPlanner::replaceAll(Grounding::stripHtml($bodyHtml) ?? '', $replacements));
+            $plain = SurfaceMatcher::replaceAll(Grounding::stripHtml($bodyHtml), $replacements);
+            $joined = SurfaceMatcher::replaceAll(html_entity_decode(strip_tags($bodyHtml), ENT_QUOTES | ENT_HTML5, 'UTF-8'), $replacements);
+            $bodyHtml = RedactText::htmlFromText($plain === Grounding::stripHtml($bodyHtml) ? $joined : $plain);
         }
 
         $html = '<!DOCTYPE html><html><head><meta charset="utf-8"><style>'
@@ -74,14 +78,13 @@ class MessageRenderer
             . 'table.headers th{text-align:left;padding-right:8pt;vertical-align:top}'
             . 'table{border-collapse:collapse} td,th{vertical-align:top}'
             . '</style></head><body>'
-            . '<p class="note">' . e(self::NOTE) . ' (' . e($file->name) . ')</p>'
+            . '<p class="note">' . e(self::NOTE) . ' (' . e(SurfaceMatcher::replaceAll($file->name, $replacements)) . ')</p>'
             . ($headerHtml ? '<table class="headers">' . $headerHtml . '</table><hr>' : '')
             . $bodyHtml
             . '</body></html>';
 
-        $left = $this->leftovers(Grounding::stripHtml($html) ?? '', $replacements);
-        if ($left) {
-            throw new \RuntimeException('Removed strings still present in the rendered copy: ' . implode(', ', array_map(fn($s) => mb_substr($s, 0, 3) . '…', $left)));
+        if (SurfaceMatcher::containsHtml($html, $replacements)) {
+            throw new \RuntimeException('Removed strings still present in the rendered copy');
         }
 
         return $html;
@@ -122,7 +125,7 @@ class MessageRenderer
         libxml_clear_errors();
         $root = $dom->getElementById('__root');
         if (!$root) {
-            return Redactor::htmlFromText(RedactionPlanner::replaceAll(Grounding::stripHtml($html), $replacements));
+            return RedactText::htmlFromText(RedactionPlanner::replaceAll(Grounding::stripHtml($html), $replacements));
         }
 
         $xpath = new \DOMXPath($dom);
@@ -152,20 +155,4 @@ class MessageRenderer
         }
         return $out;
     }
-
-    /** @return string[] planned surfaces still found in $text */
-    private function leftovers(string $text, array $replacements): array
-    {
-        $g = new Grounding(['t' => $text]);
-        $labels = array_column($replacements, 'replacement');
-        $left = [];
-        foreach ($replacements as $r) {
-            if (!in_array($r['surface'], $labels, true) && $g->occurs($r['surface'])) {
-                $left[] = $r['surface'];
-            }
-        }
-        return $left;
-    }
-
-
 }

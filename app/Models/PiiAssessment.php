@@ -6,8 +6,8 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * Rules-based legitimate-interest assessment of one extraction. Advisory:
- * the band and recommendation are shown to the admin, nothing acts on them.
+ * Rules-based recommendation for one extraction. A separate decision
+ * is required before publication, including under the standing policy.
  */
 class PiiAssessment extends Model
 {

@@ -10,7 +10,6 @@ use App\Lib\Pii\Rules;
 use App\Models\Document;
 use App\Models\PiiExtraction;
 use App\Models\PiiRedaction;
-use App\Models\PiiSubject;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -55,37 +54,29 @@ class PiiEnqueue extends Command
             }
         }
 
-        // 2. assessments
-        $needAssessment = DB::table('pii_extractions as e')
-            ->select('e.document_id')
+        // A job is pinned to one extraction, even if a newer result exists.
+        $assess = DB::table('pii_extractions as e')
             ->where('e.prompt_version', Extractor::PROMPT_VERSION)
+            ->whereNull('e.superseded_at')
             ->whereIn('e.status', [PiiExtraction::STATUS_DONE, PiiExtraction::STATUS_TOO_LARGE])
             ->whereNotExists(function ($q) {
                 $q->selectRaw('1')->from('pii_assessments as a')
                     ->whereColumn('a.extraction_id', 'e.id')
-                    ->where('a.rules_version', Rules::VERSION);
-            })
-            ->distinct()
-            ->limit(200)
-            ->pluck('document_id');
-        $overridden = PiiSubject::query()
-            ->whereNotNull('overridden_at')
-            ->whereIn('extraction_id', function ($q) {
-                $q->select('id')->from('pii_extractions')->where('prompt_version', Extractor::PROMPT_VERSION);
-            })
-            ->whereNotExists(function ($q) {
-                $q->selectRaw('1')->from('pii_assessments as a')
-                    ->whereColumn('a.extraction_id', 'pii_subjects.extraction_id')
                     ->where('a.rules_version', Rules::VERSION)
-                    ->whereColumn('a.computed_at', '>', 'pii_subjects.overridden_at');
+                    ->whereNotExists(function ($newer) {
+                        $newer->selectRaw('1')->from('pii_subjects as s')
+                            ->leftJoin('pii_overrides as o', 'o.subject_id', '=', 's.id')
+                            ->whereColumn('s.extraction_id', 'e.id')
+                            ->where(fn($sub) => $sub->whereRaw('o.id > coalesce(a.last_override_id, 0)')
+                                ->orWhere(fn($legacy) => $legacy->whereNull('a.evidence_hash')
+                                    ->whereColumn('s.overridden_at', '>=', 'a.computed_at')));
+                    });
             })
-            ->distinct()
             ->limit(200)
-            ->pluck('document_id');
-        $assess = $needAssessment->merge($overridden)->unique();
-        foreach ($assess as $documentId) {
+            ->get(['e.id', 'e.document_id']);
+        foreach ($assess as $row) {
             if (!$dry) {
-                AssessDocumentPii::dispatch((int)$documentId);
+                AssessDocumentPii::dispatch($row->document_id, $row->id);
             }
         }
 
@@ -116,6 +107,9 @@ class PiiEnqueue extends Command
         // pending, file step skips files already moved), so re-dispatching is safe.
         $staleRedactions = PiiRedaction::query()
             ->whereNull('reverted_at')
+            ->where(fn($q) => $q->whereNull('decision_id')->orWhereHas('decision', fn($decision) => $decision
+                ->where('decision', 'redact')->whereNull('superseded_at')
+                ->whereIn('outcome', ['requested', 'running', 'verified', 'interrupted', 'retry_requested'])))
             ->where(fn($q) => $q->where('text_status', PiiRedaction::STATUS_PENDING)->orWhere('files_status', PiiRedaction::STATUS_PENDING))
             ->where('updated_at', '<', $requeueAfter)
             ->orderBy('id')

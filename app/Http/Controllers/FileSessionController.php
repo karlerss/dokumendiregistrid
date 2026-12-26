@@ -87,9 +87,11 @@ final class FileSessionController extends Controller
 
     private function visibleFile(Request $request): bool
     {
-        $id = $request->header('X-File-Id', '');
+        $rawId = $request->header('X-File-Id', '');
+        $id = (int) $rawId;
         $key = rawurldecode($request->header('X-File-Key', ''));
-        if (!ctype_digit($id) || $key === '') {
+        // Approved replacements retain their negative, JavaScript-safe IDs.
+        if ((string) $id !== $rawId || $id === 0 || $id < -9_007_199_254_740_991 || $key === '') {
             return false;
         }
 

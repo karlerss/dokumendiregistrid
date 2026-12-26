@@ -3,16 +3,15 @@
 /*
  * PII detection, assessment and redaction pipeline. See pii_plan.md.
  *
- * Nothing here changes what visitors see. Extraction and assessment only write
- * to the pii_* tables; redaction runs only when an admin triggers it.
+ * Detection and assessment are private. Publication requires an authorized
+ * decision and verified results. See config/compliance.php for standing policy.
  */
 return [
 
     // Model used for extraction. Any model that supports strict JSON schema output.
     'model' => env('PII_MODEL', env('OPENAI_MODEL', 'gpt-5.4')),
 
-    // Above this many characters of assembled input, the document is split per
-    // file into chunks that each repeat the metadata block.
+    // Character budget per user prompt, including metadata and headings.
     'max_input_chars' => (int)env('PII_MAX_INPUT_CHARS', 250000),
 
     // A single file larger than this is truncated (its tail is dropped) and

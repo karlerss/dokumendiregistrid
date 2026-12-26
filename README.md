@@ -99,7 +99,7 @@ and run `DOCLING_SERVE_LOAD_MODELS_AT_BOOT=false docling-serve run --host 127.0.
 The development server downloads missing models on first use. The systemd
 unit uses the preloaded model directory and restricts network access to
 loopback. Keep the service private because it receives document bytes.
-The PHP process still needs `python3 -m extract_msg` for Outlook attachments.
+PHP uses the interpreter configured by `PII_PYTHON` for Outlook attachments.
 
 The defaults in `.env.example` enable local conversion and OCR. Set
 `DOCLING_URL=` to bypass Docling, `DOCLING_OCR=false` to disable ingestion OCR,
@@ -247,8 +247,8 @@ Documents that need a data-protection decision wait in a review queue
 (`review_items`). Every flagged document has one open item, which is closed
 by a single decision: **remove** (deletes every stored copy of the files plus
 the text, leaving only an identifying row so fetchers do not re-ingest it),
-**redact** (the PII assessment's plan, or strings the reviewer names) or **keep** (no change, with
-the reason recorded). Nothing is removed automatically. Every decision and
+**redact** (the PII assessment's plan, or strings the reviewer names) or **keep**
+(records the reason and releases a verified staged replacement, if present). Nothing is removed automatically. Every decision and
 its effects are logged in `compliance_actions`.
 
 Agents work the queue over MCP at `POST /mcp` (`routes/ai.php`, tools in
@@ -260,8 +260,8 @@ claude mcp add --transport http registrid https://dokumendiregistrid.karlerss.co
 
 Tools: `flag` (enter the URLs a letter names), `list_queue`, `get_item`,
 `resolve_urls`, `check_exposure` (live HTTP probes, also usable as proof) and
-`decide`. `remove` is a two-step call: a dry run returns a `plan_id`, which
-must be passed back with `confirm=true`. Each flag records whether its
+`decide`. Preview REMOVE, REDACT and any KEEP that releases a replacement.
+Pass the returned `plan_id` back with `confirm=true`. Each flag records whether its
 requester is a public-sector body and whether it concerns personal data;
 `list_queue` filters on both (`public_sector`, `personal_data`, the latter
 also matching documents the source restricts under AvTS § 35 lg 1 p 12).
@@ -293,63 +293,135 @@ Licensed under the [GNU Affero General Public License v3.0](LICENSE)
 (AGPL-3.0). Any modified version — including one offered as a network
 service — must be made available under the same license.
 
-## Personal data (PII) pipeline
+## Document processing and personal data
 
-Documents that the source registry has since restricted for personal data
-(`AvTS § 35 lg 1 p 12`, detected by the re-check daemon) are run through a
-detection → assessment → manual redaction pipeline. Design and decisions are
-in `pii_plan.md`.
+The [pipeline plan](document_pipeline_plan.md) describes the backend. A document
+has a current revision for processing and a published revision for readers.
+Replacement uploads and registry refetches stage the whole tree privately and
+open a review. The previous publication stays available during processing.
 
-- **Extraction** (`App\Lib\Pii\Extractor`): one strict-JSON-schema model call
-  per document (prompt in `resources/prompts/`), every returned string verified
-  against the document, unattributed personal codes swept in.
-- **Assessment** (`App\Lib\Pii\Rules`): deterministic rules produce a band
-  (INFO / WARN / HIGH), a recommendation and per-subject actions. Advisory only.
-- **Admin UI** at `/haldus/isikuandmed`: review, override a person's context,
-  preview and apply a redaction, revert it, hide or unhide the document.
-- **Redaction** (`App\Lib\Pii\Redactor`): text, HTML, file names, metadata,
-  signatures and the FTS index are rewritten; originals move to the private R2
-  bucket and touched files get a redacted copy: PDFs are redacted in place
-  (PyMuPDF), office files are converted to PDF first (spreadsheets get their
-  cells, comments, print headers and properties rewritten beforehand by
-  `App\Lib\Pii\SpreadsheetRedactor`, since printing clips cells and turns
-  long numbers into `3,94E+10`; `.xls` goes through an `.xlsx` copy), `.txt`
-  is rewritten, and
-  `.eml`/`.msg`/`.html` are rebuilt as sanitised HTML (headers and body, no
-  scripts, images or links), replaced, verified and rendered to PDF with
-  dompdf (`App\Lib\Pii\MessageRenderer`) before the PyMuPDF pass. Images and
-  signed containers are withheld. Fully revertible.
+A human KEEP releases a verified replacement automatically. Incomplete page
+coverage, missing originals or surviving previously removed strings block
+release. KEEP on the published revision records the review without changing
+public data. When the registry recheck action refetches a hidden document
+that has become public again, a successful human KEEP or REDACT also unhides
+the page if the latest source change still says public. Other replacements
+preserve visibility.
 
-Every affected PDF gets a redaction attempt, including short, scanned and
-mixed PDFs. The worker searches embedded text and uses Tesseract on pages
-with images or no readable text. PyMuPDF removes matching glyphs and
-image pixels. The worker reopens the saved PDF, checks its text and runs
-fresh OCR on the scanned pages. It also checks the number of matches
-against that file's original text and HTML. A name found only in the
-filename or another attachment does not require a match in the PDF body.
+### Rollout
 
-Only verified copies are published. If verification fails or cannot finish,
-the original stays private and the file step can be retried. OCR can miss
-text, especially in poor scans. Review sensitive copies visually.
+1. Drain old queue workers and check for unfinished legacy redactions. Jobs
+   without a revision and authorization cannot safely resume publication.
+   Back up SQLite and both buckets according to the site's retention policy.
+2. Install the pinned Python dependencies in the environment used by PHP,
+   including web requests and queue workers. Set `PII_PYTHON` to its absolute
+   interpreter path. Install LibreOffice and Tesseract with the languages in
+   `DOCLING_OCR_LANGUAGES` (default `est,eng`). Local verification runs even
+   with Docling or ingestion OCR disabled.
+3. Configure distinct public and private R2 buckets. Keep `R2_PRIVATE_BUCKET`
+   inaccessible to readers and grant the app access to both. Use a shared
+   lock-capable cache for all workers. Deploy the file Worker with the app
+   so it accepts the signed integer file IDs allocated during staging.
+4. Apply migrations, refresh cached configuration if used and restart workers.
+   Schedule `php artisan schedule:run` every minute. The database, Redis and
+   Beanstalkd reservations are at least 3,900 seconds for jobs up to 3,600
+   seconds. Use the updated [systemd unit](deploy/docregistries-queue.service).
 
-Nothing is hidden or redacted automatically; the source registry, the model
-and takedown requesters never affect visibility directly.
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r deploy/redaction-requirements.txt
+.venv/bin/python -m unittest discover -s tests/Integration -p 'test_*.py' -v
+php artisan migrate
+php artisan queue:restart
+php artisan documents:backfill-revisions --limit=100
+```
 
-Runtime pieces:
+Repeat the backfill in batches until no documents remain. It reads originals
+and trusted before-snapshots and leaves public fields unchanged. First use can
+also initialize a revision. Investigate `needs review` results before planning.
+Allow storage for private original versions, OCR, detections and candidates.
 
-- `php artisan schedule:run` every minute (cron) → `pii:enqueue` dispatches jobs.
-- `deploy/docregistries-queue.service` runs `queue:work database`.
-- Install `python3 -m pip install -r deploy/redaction-requirements.txt` in
-  the queue worker's Python environment (`PII_PYTHON`, default `python3`).
-  Install Tesseract and the languages in `DOCLING_OCR_LANGUAGES` on that
-  host too. If auto-discovery fails, set `TESSDATA_PREFIX` in the worker's
-  environment to the directory containing the trained data. Verification
-  runs locally even when ingestion OCR or Docling Serve is disabled.
-- Verify the worker environment with
-  `python3 -m unittest discover -s tests/Integration -p test_pdf_redaction.py -v`.
-  Office conversion also requires LibreOffice.
-- `.env`: `OPENAI_MODEL`, `PII_DAILY_TOKEN_CAP`, `R2_PRIVATE_BUCKET`; the R2
-  API token must have access to both buckets.
+### Private analysis
+
+Use the reported document, revision, file and result IDs. These examples use
+document 123, file 456 and extraction 321. Page numbers start at one.
+
+```bash
+php artisan documents:parse 123 --file=456
+php artisan documents:ocr 123 --file=456 --pages=1,3 --force
+php artisan pii:detect 123 --detector=personal-code,contacts
+php artisan pii:ground 123
+php artisan pii:assess 123 --extraction=321
+php artisan pipeline:run 123 --from=parse --to=assess
+php artisan pipeline:run 123 --only=ocr,detect,assess
+php artisan pipeline:status 123
+php artisan pipeline:run 123 --resume
+```
+
+Parsing uses stored bytes. Reparse and run OCR on any missing pages before
+repeating detection. The workflow shows required intermediate stages and
+records attempts, elapsed time, token use and result IDs. Select history with
+`--revision=ID` for private analysis or `--run=ID` to resume a particular run.
+For workflows involving publication, repeat the authorized `--redaction=ID`
+on resume. A forced rerun still checks authorization and evidence.
+
+Manual detection defaults to offline personal-code and contact detectors.
+For complete detection with the configured model, use
+`php artisan pipeline:run 123 --from=detect --to=assess --detector=personal-code,contacts,llm`.
+This sends document content to the configured provider. Successful chunk
+responses are reused after interruptions. Grounding and reassessment use
+saved evidence. Limited detectors, missing coverage or unresolved evidence
+require review and cannot authorize assessment-based redaction.
+
+### Approval and publication
+
+Preview the assessment's plan or supply manual strings directly. For sensitive
+strings, use `--strings-stdin` with a protected file containing one value per
+line to avoid shell history and process arguments. Repeat the same inputs with
+the preview hash, reviewer identity and reason. This authorizes private work.
+Publication is a separate command. Substitute the returned redaction ID for
+789 below.
+
+```bash
+php artisan redaction:plan 123
+php artisan redaction:plan 123 --strings-stdin < "$PRIVATE_STRINGS"
+php artisan redaction:plan 123 --strings-stdin --authorize="$PLAN_HASH" \
+    --actor="$REVIEWER" --reason="Approved review" < "$PRIVATE_STRINGS"
+php artisan redaction:generate 789
+php artisan redaction:verify 789
+php artisan redaction:publish 789
+php artisan documents:exposure 123
+```
+
+Generation and verification accept `--text` or `--file=456` and `--force`.
+To retry a failed file, generate and verify just that file and publish again.
+Publication requires verified text and an explicit result for every file.
+An affected file with a recorded failure stays withheld. Missing verification
+blocks publication. A changed revision, file list or assessment requires a
+fresh preview. Only the active applied redaction can be reverted.
+
+Native, mixed and scanned PDFs undergo text, fresh OCR, occurrence and saved
+image checks. If pixel removal is uncertain the worker can rebuild the page
+from sanitized pixels and verify it again. Review sensitive scans visually
+because OCR can miss text. Office files go through LibreOffice, with spreadsheet
+cells and properties sanitized before conversion. Mail and HTML are rendered
+to sanitized PDFs. Affected signed originals are withheld and their children
+are processed separately. Publication updates text, file links, signatures
+and the search index together.
+
+### Scheduled work and recovery
+
+`pii:enqueue` runs each minute. The automatic policy checks unreviewed HIGH
+and WARN assessments daily after `COMPLIANCE_AUTO_REDACT_AFTER_DAYS` (default
+7, set 0 to disable). Human decisions take precedence on that revision.
+A permanent REMOVE requires explicit approval and retains a tombstone.
+
+Storage operations have separate recovery records. Retry interrupted manual
+publication with the same redaction ID. Retry interrupted removal on the
+same open review. `pipeline:recover` runs every ten minutes for outstanding
+purges, KEEP releases and restores. Check `documents:exposure` after publication
+or restoration. An accessible retired key, pending purge or inconclusive probe
+requires follow-up. Configure the Cloudflare purge credentials described above.
 
 ## Public access switch
 

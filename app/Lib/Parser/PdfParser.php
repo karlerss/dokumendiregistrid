@@ -2,41 +2,32 @@
 
 namespace App\Lib\Parser;
 
-use App\Models\File;
+use App\Domain\Parsing\Attachment;
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Str;
 
 class PdfParser extends BaseParser
 {
 
-    public function parse(?int $parentId = null): array
+    public function tree(): Attachment
     {
-        $file = File::query()->create([
-            'location' => File::store($this->path),
-            'name' => basename($this->path),
-            'contents' => $this->getTextWithPdfbox($this->path),
-            'html' => $this->extractBody($this->getHtmlWithPdfbox($this->path)),
-            'parent_id' => $parentId,
-            'parsed_with' => self::class,
-        ]);
-
-        return [$file];
+        $contents = $this->getTextWithPdfbox($this->path);
+        return $this->attachment($contents, $this->extractBody($this->getHtmlWithPdfbox($this->path)),
+            status: $contents === null ? 'failed' : (trim($contents) === '' ? 'needs_ocr' : 'ok'));
     }
 
     public function getTextWithPdfbox(string $path)
     {
-        $outFile = storage_path('temp/pdfbox_' . Str::random(10) . '.txt');
-
-        $this->runPdfboxText($path, $outFile);
-
-        if (!file_exists($outFile)) {
-            return null;
+        $fs = new Filesystem();
+        $dir = storage_path('temp/pdfbox_' . Str::random(32));
+        $fs->ensureDirectoryExists($dir, 0700);
+        try {
+            $outFile = $dir . '/text.txt';
+            $this->runPdfboxText($path, $outFile);
+            return is_file($outFile) ? file_get_contents($outFile) : null;
+        } finally {
+            $fs->deleteDirectory($dir);
         }
-
-        $contents = file_get_contents($outFile);
-
-        unlink($outFile);
-
-        return $contents;
     }
 
     public function getHtmlWithPdfbox(string $path)

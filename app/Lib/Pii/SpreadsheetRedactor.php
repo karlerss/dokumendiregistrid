@@ -2,6 +2,8 @@
 
 namespace App\Lib\Pii;
 
+use App\Domain\Redaction\SurfaceMatcher;
+
 /**
  * Replaces planned strings inside a spreadsheet's cells before it is
  * converted to PDF. Redacting only the PDF is not enough for spreadsheets:
@@ -50,21 +52,28 @@ class SpreadsheetRedactor
             $xml = $zip->getFromName($name);
             $dom = new \DOMDocument();
             if (!is_string($xml) || !@$dom->loadXML($xml, LIBXML_NONET)) {
-                continue;
+                $zip->close();
+                throw new \RuntimeException('Unreadable spreadsheet part');
             }
             $dom->encoding = 'UTF-8'; // keep letters as letters, not &#xFC; references
             $n = $this->$handler($dom, $replacements);
             if ($n > 0) {
-                $zip->addFromString($name, $dom->saveXML());
+                if (!$zip->addFromString($name, $dom->saveXML())) {
+                    $zip->close();
+                    throw new \RuntimeException('Could not update spreadsheet part');
+                }
                 $changed += $n;
             }
         }
-        $zip->close();
-
-        $left = $this->leftovers($path, $replacements);
-        if ($left) {
-            throw new \RuntimeException('Planned strings still present in the spreadsheet: ' . implode(', ', array_map(fn($s) => mb_substr($s, 0, 3) . '…', $left)));
+        if (!$zip->close()) {
+            throw new \RuntimeException('Could not finalize spreadsheet');
         }
+
+        $text = app(OriginalText::class)->officeTextFromBytes(file_get_contents($path), strict: true);
+        if (SurfaceMatcher::contains($text, $replacements)) {
+            throw new \RuntimeException('Planned strings still present in the spreadsheet');
+        }
+
         return $changed;
     }
 
@@ -248,22 +257,5 @@ class SpreadsheetRedactor
             }
         }
         return $n;
-    }
-
-    // ----------------------------------------------------------- verify
-
-    /** @return string[] */
-    private function leftovers(string $path, array $replacements): array
-    {
-        $text = app(OriginalText::class)->officeTextFromBytes((string)file_get_contents($path)) ?? '';
-        $g = new Grounding(['t' => $text]);
-        $labels = array_column($replacements, 'replacement');
-        $left = [];
-        foreach ($replacements as $r) {
-            if (!in_array($r['surface'], $labels, true) && $g->occurs($r['surface'])) {
-                $left[] = $r['surface'];
-            }
-        }
-        return $left;
     }
 }

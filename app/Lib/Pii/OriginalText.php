@@ -35,24 +35,34 @@ class OriginalText
     public function extra(File $file): ?string
     {
         try {
-            return match (true) {
-                $file->getExtension() === 'eml' => implode("\n", array_filter($this->emlHeaders($this->bytes($file)))) ?: null,
-                in_array($file->getExtension(), ['html', 'htm'], true) => Grounding::stripHtml($this->bytes($file)),
-                in_array($file->getExtension(), self::OFFICE, true) => $this->officeTextFromBytes($this->bytes($file)),
-                default => null,
-            };
+            return $this->readExtra($file);
         } catch (\Throwable) {
             return null;
         }
     }
 
+    /** A failure to read an applicable source must not look like an empty source. */
+    public function readExtra(File $file): ?string
+    {
+        return match (true) {
+            $file->getExtension() === 'eml' => implode("\n", array_filter($this->emlHeaders($this->bytes($file), true))) ?: null,
+            in_array($file->getExtension(), ['html', 'htm'], true) => Grounding::stripHtml($this->bytes($file)),
+            in_array($file->getExtension(), self::OFFICE, true) => $this->officeTextFromBytes($this->bytes($file), strict: true),
+            default => null,
+        };
+    }
+
     /** @return array<string, string> label => decoded header value */
-    public function emlHeaders(string $raw): array
+    public function emlHeaders(string $raw, bool $includePrivate = false): array
     {
         $parser = new MailParser();
         $parser->setText($raw);
         $headers = [];
-        foreach (['Saatja' => 'from', 'Saaja' => 'to', 'Koopia' => 'cc', 'Kuupäev' => 'date', 'Teema' => 'subject'] as $label => $name) {
+        $fields = ['Saatja' => 'from', 'Saaja' => 'to', 'Koopia' => 'cc', 'Kuupäev' => 'date', 'Teema' => 'subject'];
+        if ($includePrivate) {
+            $fields += ['Pimekoopia' => 'bcc', 'Vastusaadress' => 'reply-to', 'Edastaja' => 'sender'];
+        }
+        foreach ($fields as $label => $name) {
             $value = $parser->getHeader($name);
             if (is_string($value) && trim($value) !== '') {
                 $headers[$label] = trim($value);
@@ -64,18 +74,25 @@ class OriginalText
     /** Original bytes, wherever they are now (public, or private after withholding). */
     public function bytes(File $file): string
     {
-        return $file->original_private_location
-            ? (string)Storage::disk(config('pii.private_disk'))->get($file->original_private_location)
-            : (string)Storage::disk(config('pii.public_disk'))->get($file->location);
+        $bytes = $file->original_private_location
+            ? Storage::disk(config('pii.private_disk'))->get($file->original_private_location)
+            : Storage::disk(config('pii.public_disk'))->get($file->location);
+        if (!is_string($bytes) || ($file->hash !== null && hash('sha256', $bytes) !== $file->hash)) {
+            throw new \RuntimeException('Original is unavailable');
+        }
+        return $bytes;
     }
 
-    public function officeTextFromBytes(string $bytes): ?string
+    public function officeTextFromBytes(string $bytes, bool $strict = false): ?string
     {
         $tmp = tempnam(sys_get_temp_dir(), 'office');
         file_put_contents($tmp, $bytes);
         try {
             $zip = new \ZipArchive();
             if ($zip->open($tmp) !== true) {
+                if ($strict) {
+                    throw new \RuntimeException('Unreadable Office archive');
+                }
                 return null;
             }
             $parts = [];
@@ -83,6 +100,9 @@ class OriginalText
                 $name = $zip->getNameIndex($i);
                 if ($this->isTextPart($name)) {
                     $xml = $zip->getFromIndex($i);
+                    if ($strict && $xml === false) {
+                        throw new \RuntimeException('Unreadable Office XML');
+                    }
                     if (is_string($xml) && $xml !== '') {
                         $parts[] = $this->xmlText($xml);
                     }

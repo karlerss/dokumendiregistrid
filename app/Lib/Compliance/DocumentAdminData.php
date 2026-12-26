@@ -2,6 +2,8 @@
 
 namespace App\Lib\Compliance;
 
+use App\Application\Documents\Revisions;
+use App\Application\Redaction\BuildRedactionPlan;
 use App\Lib\Pii\Assessor;
 use App\Lib\Pii\Contexts;
 use App\Lib\Pii\Extractor;
@@ -32,10 +34,18 @@ class DocumentAdminData
 
         $extraction = Assessor::latestUsableExtraction($document);
         $subjects = $extraction ? $extraction->subjects()->orderBy('id')->get() : collect();
-        $assessment = $extraction ? PiiAssessment::query()->where('extraction_id', $extraction->id)->latest('id')->first() : null;
+        $assessment = Assessor::currentAssessment($document);
         $redactions = $document->piiRedactions()->latest('id')->get();
         $active = $redactions->first(fn(PiiRedaction $r) => $r->isActive() || $r->isInProgress());
-        $plan = $assessment && !$active ? (new RedactionPlanner())->plan($document, $assessment, $subjects) : null;
+        $plan = null;
+        if ($assessment && !$active && !$extraction->hasPartialEvidence()) {
+            $revision = app(Revisions::class)->current($document);
+            try {
+                $plan = app(BuildRedactionPlan::class)->run($revision, $assessment);
+            } catch (DecisionException) {
+                // Incomplete or empty previews cannot be authorized.
+            }
+        }
 
         return [
             'item' => ReviewItem::where('document_id', $document->id)->latest('id')->first(),
@@ -51,7 +61,7 @@ class DocumentAdminData
                 'redactions' => $redactions,
                 'active' => $active,
                 'plan' => $plan,
-                'preview' => $plan ? self::preview($document, $plan) : null,
+                'preview' => $plan ? self::preview(app(Revisions::class)->snapshot($revision), $plan) : null,
                 'contexts' => Contexts::LABELS,
                 'flagLabels' => Flags::LABELS,
                 'flagged' => Extractor::isFlagged($document),

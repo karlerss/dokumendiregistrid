@@ -2,41 +2,42 @@
 
 namespace App\Lib\Parser;
 
-use App\Models\File;
+use App\Domain\Parsing\Attachment;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Str;
+use RuntimeException;
+use ZipArchive;
 
 class AsiceParser extends BaseParser
 {
-
-    public function parse(?int $parentId = null): array
+    public function tree(): Attachment
     {
-        $zip = new \ZipArchive();
-
-        $outDir = storage_path('temp/asice_' . Str::random(10));
-
-        if ($zip->open($this->path) === true) {
-            $zip->extractTo($outDir);
-        } else {
-            throw new \Exception("Could not parse ASICE");
+        $zip = new ZipArchive();
+        if ($zip->open($this->path) !== true) {
+            throw new RuntimeException('Invalid signed container.');
         }
 
-        $asiceFile = File::query()->create([
-            'location' => File::store($this->path),
-            'name' => basename($this->path),
-            'contents' => null,
-            'parent_id' => $parentId,
-            'parsed_with' => self::class,
-        ]);
-        $result = [$asiceFile];
+        $dir = storage_path('temp/asice_' . Str::random(32));
+        $fs = new Filesystem();
+        $fs->ensureDirectoryExists($dir, 0700);
+        try {
+            if (!$zip->extractTo($dir)) {
+                throw new RuntimeException('Incomplete signed container.');
+            }
+            $signatures = [];
+            foreach (glob($dir . '/META-INF/*') as $path) {
+                if (preg_match('/^signatures\d*\.xml$/i', basename($path))) {
+                    array_push($signatures, ...(new SignatureParser($path))->signatures());
+                }
+            }
 
-        $result = [
-            ...$result,
-            ...(new DirParser($outDir))->parse($asiceFile->id)
-        ];
-
-        (new Filesystem())->deleteDirectory($outDir);
-
-        return $result;
+            return $this->attachment(
+                children: (new DirParser($dir, $this->standalone))->trees(['META-INF', 'mimetype']),
+                signatures: $signatures, status: 'ok',
+            );
+        } finally {
+            $zip->close();
+            $fs->deleteDirectory($dir);
+        }
     }
 }

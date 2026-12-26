@@ -223,16 +223,18 @@ class PiiController extends Controller
             'reason' => 'required|string|max:2000',
             'reference' => 'nullable|string|max:255',
         ]);
-        $count = FailedRedactionRemoval::query()->count();
+        $selection = app(FailedRedactionRemoval::class)->selection();
+        $count = count($selection);
         if (!$count) {
             return back()->with('error', 'Ebaõnnestunud redigeerimisi pole.');
         }
 
-        RemoveFailedRedactions::dispatch(trim($data['reason']), $data['reference'] ?? null, actor: AdminActions::actor());
+        RemoveFailedRedactions::dispatch(trim($data['reason']), $data['reference'] ?? null,
+            actor: AdminActions::actor(), selection: $selection);
         ComplianceAction::create([
             'effect' => 'batch_removal_requested',
             'actor' => AdminActions::actor(),
-            'result' => ['reason' => trim($data['reason']), 'reference' => $data['reference'] ?? null, 'documents' => $count],
+            'result' => ['reason' => trim($data['reason']), 'reference' => $data['reference'] ?? null, 'documents' => $count, 'selection' => $selection],
         ]);
 
         return back()->with('success', "Ebaõnnestunud redigeerimisega dokumentide ($count) eemaldamine on järjekorras. "
@@ -257,7 +259,7 @@ class PiiController extends Controller
 
     public function retry(PiiExtraction $extraction)
     {
-        $extraction->forceFill(['status' => PiiExtraction::STATUS_PENDING, 'attempts' => 0, 'queued_at' => now(), 'error' => null, 'requested_by' => PiiExtraction::REQUESTED_BY_ADMIN])->save();
+        $extraction = Extractor::retry($extraction);
         ExtractDocumentPii::dispatch($extraction->id);
         return back()->with('success', 'Ekstraktsioon pannakse uuesti järjekorda.');
     }
@@ -280,7 +282,7 @@ class PiiController extends Controller
         ])->save();
 
         // Cheap and pure: recompute right away rather than waiting for the worker.
-        (new Assessor())->assess($subject->document);
+        (new Assessor())->assessExtraction($subject->extraction);
 
         return back()->with('success', 'Kontekst salvestatud ja hinnang uuendatud.');
     }
@@ -298,7 +300,7 @@ class PiiController extends Controller
      */
     public function redact(Request $request, Document $document, AdminActions $admin)
     {
-        $assessment = $document->latestPiiAssessment;
+        $assessment = Assessor::currentAssessment($document);
         $reason = trim((string)$request->input('reason'))
             ?: 'Isikuandmete hinnangu plaan rakendati /haldus/isikuandmed kaudu' . ($assessment ? " (hinnang {$assessment->band})." : '.');
         try {
@@ -324,6 +326,7 @@ class PiiController extends Controller
         if ($redaction->isReverted() || $redaction->text_status !== PiiRedaction::STATUS_APPLIED) {
             return back()->with('error', 'Failide sammu saab korrata ainult kehtival redigeerimisel, mille tekstisamm õnnestus.');
         }
+        $redaction->decision?->update(['outcome' => 'retry_requested']);
         $redaction->files_status = PiiRedaction::STATUS_PENDING;
         $redaction->appendLog('file', 'retry_requested', []);
         $redaction->save();
@@ -334,20 +337,21 @@ class PiiController extends Controller
 
     public function revert(PiiRedaction $redaction)
     {
-        if ($redaction->isReverted()) {
+        if (!$redaction->isActive() || $redaction->isInProgress() || $redaction->document->activePiiRedaction()?->id !== $redaction->id) {
             return back()->with('error', 'Juba taastatud.');
         }
-        RevertRedaction::dispatch($redaction->id, AdminActions::actor());
-        $admin = app(AdminActions::class);
-        $admin->log($redaction->document, 'redaction_reverted', ['redaction_id' => $redaction->id]);
-        $admin->reopen($redaction->document, ReviewItem::DECISION_REDACT, "redigeerimine #{$redaction->id} taastati");
+        \Illuminate\Support\Facades\DB::transaction(function () use ($redaction) {
+            $redaction->update(['revert_requested_at' => now(), 'revert_requested_by' => AdminActions::actor()]);
+            app(AdminActions::class)->log($redaction->document, 'revert_requested', ['redaction_id' => $redaction->id]);
+            RevertRedaction::dispatch($redaction->id, AdminActions::actor())->afterCommit();
+        });
         return back()->with('success', 'Taastamine on järjekorda pandud.');
     }
 
     public function hide(Document $document)
     {
         $document->update(['visible' => false]);
-        $document->latestPiiAssessment?->review(PiiAssessment::REVIEW_HIDDEN, AdminActions::actor());
+        Assessor::currentAssessment($document)?->review(PiiAssessment::REVIEW_HIDDEN, AdminActions::actor());
         app(AdminActions::class)->log($document, 'hidden', ['via' => 'isikuandmed']);
         return back()->with('success', 'Dokument peidetud.');
     }

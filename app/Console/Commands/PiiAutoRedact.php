@@ -24,7 +24,7 @@ class PiiAutoRedact extends Command
             return self::SUCCESS;
         }
         if ($result['rows']) {
-            $this->table(['Dokument', 'Pealkiri', 'Tase', 'Asendusi', 'Failid', 'Tulemus'], $result['rows']);
+            $this->table(['Dokument', 'Versioon', 'Tase', 'Asendusi', 'Failid', 'Tulemus'], $result['rows']);
         }
         $c = $result['counts'];
         $this->info(sprintf('%s: %d redigeeritakse, %d jäetud vahele, %d vigu.',

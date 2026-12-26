@@ -1,5 +1,7 @@
 """Run with python -m unittest discover -s tests/Integration -p test_pdf_redaction.py."""
+import json
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -37,6 +39,47 @@ class PdfRedactionTest(unittest.TestCase):
                 page.insert_image(fitz.Rect(0, 100, 600, 400), stream=png)
             doc.save(self.src)
 
+    def test_shared_match_corpus(self):
+        corpus = Path(__file__).parents[1] / "__fixtures/redaction-matches.json"
+        for surface, kind, text, expected, *markup in json.loads(corpus.read_text()):
+            if markup:
+                text = re.sub("<[^>]+>", "", text)
+            with self.subTest(text=text):
+                text = redact_pdf.normalize(text)
+                for start, end in reversed(redact_pdf.matches(text, surface, kind)):
+                    text = text[:start] + "[X]" + text[end:]
+                self.assertEqual(expected, text)
+
+    def test_saved_raster_under_a_black_overlay_cannot_pass_verification(self):
+        def overlay(page, **_):
+            for annotation in list(page.annots()):
+                page.draw_rect(annotation.rect, fill=(0, 0, 0))
+                page.delete_annot(annotation)
+            return True
+
+        # Even an applied overlay looks clean to OCR. Rebuild only pages whose
+        # retained underlying raster cannot be demonstrated to be sanitized.
+        unsafe = self.dst.with_name("overlay.pdf")
+        rebuild = redact_pdf.rebuild
+
+        def keep_bad_copy(path, evidence, pages):
+            unsafe.write_bytes(Path(path).read_bytes())
+            rebuild(path, evidence, pages)
+
+        with patch.object(fitz.Page, "apply_redactions", overlay), patch.object(redact_pdf, "rebuild", keep_bad_copy):
+            result = redact_pdf.redact(self.src, self.dst, ["Õunad ja pärnad"])
+        with self.assertRaises(redact_pdf.PixelFailure):
+            redact_pdf.verify_pdf(unsafe, ["Õunad ja pärnad"], result["evidence"])
+        self.assertEqual(result["rebuilt"], [0, 1])
+        with fitz.open(self.src) as src, fitz.open(self.dst) as dst:
+            original = src[0].get_image_info(hashes=True)[0]["digest"]
+            for page in dst:
+                self.assertNotIn(original, [im["digest"] for im in page.get_image_info(hashes=True)])
+                self.assertNotIn("pärnad", redact_pdf.ocr_page(page).extractText())
+        redact_pdf.verify_pdf(self.dst, ["Õunad ja pärnad"], result["evidence"])
+        with self.assertRaises(RuntimeError):
+            redact_pdf.verify_pdf(self.src, ["Õunad ja pärnad"], result["evidence"])
+
     def test_scans_and_mixed_pages_remove_text_and_underlying_pixels(self):
         result = redact_pdf.redact(self.src, self.dst, ["Mari Maasikas", "Õunad ja pärnad", "Elsewhere"])
         self.assertTrue(result["verified"])
@@ -73,12 +116,28 @@ class PdfRedactionTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Missing Tesseract"):
                 redact_pdf.redact(self.src, self.dst, ["Mari Maasikas"])
 
-    def test_text_only_pdf_does_not_require_tesseract(self):
+    def test_native_pdf_respects_boundaries_and_accounts_for_all_inflections(self):
+        with fitz.open() as doc:
+            page = doc.new_page(width=600, height=180)
+            page.insert_text((32, 50), "Tamm ja Tammsaare. Mari Maasikasele. Mari Maasikas.")
+            doc.save(self.src)
+        forms = [{"surface": name, "kind": "name"} for name in ("Tamm", "Mari Maasikas")]
+        result = redact_pdf.redact(self.src, self.dst, forms)
+        self.assertEqual({"Tamm": 1, "Mari Maasikas": 2}, result["hits"])
+        with fitz.open(self.dst) as doc:
+            self.assertIn("Tammsaare", doc[0].get_text())
+            self.assertNotIn("Maasikas", doc[0].get_text())
+        result["evidence"][0]["size"][2] += 1
+        with self.assertRaisesRegex(RuntimeError, "Changed page dimensions"):
+            redact_pdf.verify_pdf(self.dst, forms, result["evidence"])
+
+    def test_native_pdf_is_verified_with_fresh_ocr(self):
         with fitz.open() as doc:
             doc.new_page().insert_text((32, 50), "Keep this title. Mari Maasikas")
             doc.save(self.src)
-        with patch.object(redact_pdf, "ocr_page", side_effect=AssertionError("unexpected OCR")):
+        with patch.object(redact_pdf, "ocr_page", wraps=redact_pdf.ocr_page) as ocr:
             result = redact_pdf.redact(self.src, self.dst, ["Mari Maasikas"])
+        self.assertTrue(ocr.called)
         self.assertEqual(result["hits"]["Mari Maasikas"], 1)
         with fitz.open(self.dst) as doc:
             self.assertIn("Keep this title", doc[0].get_text())

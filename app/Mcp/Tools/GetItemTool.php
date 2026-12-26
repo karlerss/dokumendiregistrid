@@ -73,7 +73,7 @@ class GetItemTool extends ComplianceTool
                 'resolved_at' => $t->resolved_at?->toIso8601String(),
             ])->all() : [],
             'pii' => $doc ? [
-                'assessment' => ($a = $doc->latestPiiAssessment) ? [
+                'assessment' => ($a = \App\Lib\Pii\Assessor::currentAssessment($doc)) ? [
                     'band' => $a->band,
                     'recommendation' => $a->recommendation,
                     'reviewed' => $a->review_action,

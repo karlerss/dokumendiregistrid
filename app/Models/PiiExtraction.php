@@ -16,6 +16,7 @@ class PiiExtraction extends Model
     public const STATUS_FAILED = 'failed';
     public const STATUS_NEEDS_OCR = 'needs_ocr';
     public const STATUS_TOO_LARGE = 'too_large';
+    public const STATUS_SUPERSEDED = 'superseded';
 
     public const REQUESTED_BY_WORKER = 'worker';
     public const REQUESTED_BY_ADMIN = 'admin';
@@ -29,6 +30,9 @@ class PiiExtraction extends Model
 
     protected $casts = [
         'flags' => 'array',
+        'detector_ids' => 'array',
+        'review_reasons' => 'array',
+        'superseded_at' => 'datetime',
         'legal_entities' => 'array',
         'raw_response' => 'array',
         'queued_at' => 'datetime',
@@ -61,9 +65,24 @@ class PiiExtraction extends Model
         return $q->where('status', self::STATUS_DONE);
     }
 
+    /** Only an origin category, never an account name, in operational history. */
+    public function origin(): string
+    {
+        return match ($this->requested_by) {
+            self::REQUESTED_BY_WORKER => self::REQUESTED_BY_WORKER,
+            self::REQUESTED_BY_TAKEDOWN => self::REQUESTED_BY_TAKEDOWN,
+            default => self::REQUESTED_BY_ADMIN,
+        };
+    }
+
     public function isDone(): bool
     {
         return $this->status === self::STATUS_DONE;
+    }
+
+    public function hasPartialEvidence(): bool
+    {
+        return !$this->isDone() || $this->superseded_at !== null || !empty($this->review_reasons);
     }
 
     public function hasFlag(string $flag): bool
@@ -79,6 +98,7 @@ class PiiExtraction extends Model
             self::STATUS_FAILED => 'ebaõnnestus',
             self::STATUS_NEEDS_OCR => 'vajab OCR-i',
             self::STATUS_TOO_LARGE => 'liiga mahukas',
+            self::STATUS_SUPERSEDED => 'aegunud',
             default => $this->status,
         };
     }

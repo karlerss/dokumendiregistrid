@@ -19,8 +19,8 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y tesseract-ocr tesseract-ocr-est tesseract-ocr-eng
         python -m pip install -r deploy/redaction-requirements.txt
-    - name: Verify native, scanned and mixed PDF redaction
-      run: python -m unittest discover -s tests/Integration -p test_pdf_redaction.py -v
+    - name: Verify parsing, OCR and redaction on native, scanned and mixed documents
+      run: python -m unittest discover -s tests/Integration -p 'test_*.py' -v
 
   laravel-tests:
 
@@ -30,7 +30,13 @@ jobs:
     - uses: shivammathur/setup-php@15c43e89cdef867065b0213be354c2841860869e
       with:
         php-version: '8.3'
+        extensions: mailparse
     - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Install local attachment readers
+      run: python -m pip install -r deploy/redaction-requirements.txt
     - name: Copy .env
       run: php -r "file_exists('.env') || copy('.env.example', '.env');"
     - name: Install Dependencies

@@ -266,7 +266,7 @@ class TakedownTest extends TestCase
     {
         $this->get(route('takedowns.index'))->assertStatus(403);
 
-        $this->withSession(['is_admin' => true])
+        $this->actingAsRole('admin')
             ->get(route('takedowns.index'))
             ->assertStatus(200);
     }
@@ -291,7 +291,7 @@ class TakedownTest extends TestCase
             'updated_at' => $now->copy()->subDay(),
         ]));
 
-        $this->withSession(['is_admin' => true])
+        $this->actingAsRole('admin')
             ->get(route('takedowns.index'))
             ->assertStatus(200)
             ->assertSee('Lahendatud')
@@ -316,14 +316,14 @@ class TakedownTest extends TestCase
         $this->assertFalse(TakedownRequest::isPublicSectorEmail('a@notrik.ee'));
         $this->assertFalse(TakedownRequest::isPublicSectorEmail(null));
 
-        $this->withSession(['is_admin' => true])
+        $this->actingAsRole('admin')
             ->get(route('takedowns.index'))
             ->assertStatus(200)
             ->assertSee('Politsei Ametnik')
             ->assertSee('Mari Maasikas')
             ->assertSee('(2 peidetud)');
 
-        $this->withSession(['is_admin' => true])
+        $this->actingAsRole('admin')
             ->get(route('takedowns.index', ['exclude_public_sector' => 1]))
             ->assertStatus(200)
             ->assertDontSee('Politsei Ametnik')
@@ -341,7 +341,7 @@ class TakedownTest extends TestCase
             'status' => TakedownRequest::STATUS_PENDING,
         ]));
 
-        $this->withSession(['is_admin' => true])
+        $this->actingAsRole('admin')
             ->from(route('document', ['document' => $document->id]))
             ->post(route('takedowns.accept', $request), [
                 'resolution_note' => 'Rahuldatud.',
@@ -363,7 +363,7 @@ class TakedownTest extends TestCase
             'status' => TakedownRequest::STATUS_PENDING,
         ]));
 
-        $this->withSession(['is_admin' => true])
+        $this->actingAsRole('admin')
             ->from(route('document', ['document' => $document->id]))
             ->post(route('takedowns.accept', $request), [
                 'remove_document' => '1',
@@ -392,7 +392,7 @@ class TakedownTest extends TestCase
             'status' => TakedownRequest::STATUS_PENDING,
         ]));
 
-        $this->withSession(['is_admin' => true])
+        $this->actingAsRole('admin')
             ->from(route('document', ['document' => $document->id]))
             ->post(route('takedowns.accept', $request), [
                 'action' => 'redact',
@@ -422,10 +422,10 @@ class TakedownTest extends TestCase
         $document = $this->makeDocument();
         $request = $document->takedownRequests()->create($this->storeData(['status' => TakedownRequest::STATUS_PENDING]));
 
-        $this->withSession(['is_admin' => true])->from(route('document', ['document' => $document->id]))
+        $this->actingAsRole('admin')->from(route('document', ['document' => $document->id]))
             ->post(route('takedowns.accept', $request), ['action' => 'redact'])
             ->assertSessionHasErrors('resolution_note');
-        $this->withSession(['is_admin' => true])->from(route('document', ['document' => $document->id]))
+        $this->actingAsRole('admin')->from(route('document', ['document' => $document->id]))
             ->post(route('takedowns.accept', $request), ['action' => 'redact', 'resolution_note' => 'x'])
             ->assertSessionHas('error');
 
@@ -442,7 +442,7 @@ class TakedownTest extends TestCase
             'status' => TakedownRequest::STATUS_PENDING,
         ]));
 
-        $this->withSession(['is_admin' => true])
+        $this->actingAsRole('admin')
             ->from(route('document', ['document' => $document->id]))
             ->post(route('takedowns.deny', $request), [
                 'resolution_note' => 'Põhjendamata.',

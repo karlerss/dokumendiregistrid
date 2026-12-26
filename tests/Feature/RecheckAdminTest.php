@@ -59,7 +59,7 @@ class RecheckAdminTest extends TestCase
 
     private function asAdmin(): static
     {
-        return $this->withSession(['is_admin' => true]);
+        return $this->actingAsRole('admin');
     }
 
     public function test_index_requires_admin(): void
@@ -161,6 +161,7 @@ class RecheckAdminTest extends TestCase
 
         $this->assertFalse($doc->fresh()->visible);
         $this->assertSame(DocumentStatusChange::ACTION_HIDDEN, $change->fresh()->action);
+        auth()->logout();
         $this->flushSession();
         $this->get(route('document', ['document' => $doc->id]))->assertStatus(451);
         $this->getJson("/api/documents/{$doc->id}")->assertStatus(451);
@@ -197,7 +198,7 @@ class RecheckAdminTest extends TestCase
         // Recorded like a queue decision, flagged by the re-check change.
         $item = \App\Models\ReviewItem::where('document_id', $doc->id)->sole();
         $this->assertSame('remove', $item->decision);
-        $this->assertSame('haldus', $item->decided_by);
+        $this->assertSame('user:'.auth()->id(), $item->decided_by);
         $this->assertSame('recheck', $item->flags[0]['source']);
         $this->assertSame($change->id, $item->flags[0]['status_change_id']);
         $this->assertStringContainsString('AvTS § 35 lg 1 p 12', $item->decision_reason);

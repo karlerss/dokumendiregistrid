@@ -88,14 +88,16 @@
                 <a href="{{ route('recheck.index', array_filter(['type' => $type, 'all' => $showAll ? null : 1])) }}"
                    class="ml-2 underline text-gray-600">{{ $showAll ? 'Ainult läbivaatamata' : 'Näita ka läbivaadatuid' }}</a>
 
-                @if(!$showAll && ($counts->total ?? 0) > 0)
-                    <form method="post" action="{{ route('recheck.acknowledgeAll') }}" class="ml-auto"
-                          onsubmit="return confirm('Märgi kõik filtreeritud muutused läbivaadatuks?')">
-                        @csrf
-                        <input type="hidden" name="type" value="{{ $type }}">
-                        <x-bladewind.button size="tiny" color="gray" can_submit="true">Märgi kõik läbivaadatuks</x-bladewind.button>
-                    </form>
-                @endif
+                @can('manage-portal')
+                    @if(!$showAll && ($counts->total ?? 0) > 0)
+                        <form method="post" action="{{ route('recheck.acknowledgeAll') }}" class="ml-auto"
+                              onsubmit="return confirm('Märgi kõik filtreeritud muutused läbivaadatuks?')">
+                            @csrf
+                            <input type="hidden" name="type" value="{{ $type }}">
+                            <x-bladewind.button size="tiny" color="gray" can_submit="true">Märgi kõik läbivaadatuks</x-bladewind.button>
+                        </form>
+                    @endif
+                @endcan
             </div>
 
             <x-bladewind.table divider="thin">
@@ -165,34 +167,38 @@
                                 </span>
                             @else
                                 <div class="flex flex-wrap gap-1">
-                                    @if($doc && $change->to_status !== 'public' && $doc->visible)
-                                        <form method="post" action="{{ route('recheck.hide', $change) }}">@csrf
-                                            <x-bladewind.button size="tiny" color="yellow" can_submit="true">Peida</x-bladewind.button>
-                                        </form>
-                                    @endif
-                                    @if($doc && $change->to_status !== 'public' && !$doc->isRemoved())
-                                        <form method="post" action="{{ route('recheck.deleteFiles', $change) }}"
-                                              onsubmit="return confirm('Eemaldada dokument? Failid, tekst ja isikuandmete read kustutatakse jäädavalt; otsus läheb aruandesse.')">@csrf
-                                            <x-bladewind.button size="tiny" color="red" can_submit="true">Eemalda</x-bladewind.button>
-                                        </form>
-                                    @endif
+                                    @can('manage-portal')
+                                        @if($doc && $change->to_status !== 'public' && $doc->visible)
+                                            <form method="post" action="{{ route('recheck.hide', $change) }}">@csrf
+                                                <x-bladewind.button size="tiny" color="yellow" can_submit="true">Peida</x-bladewind.button>
+                                            </form>
+                                        @endif
+                                        @if($doc && $change->to_status !== 'public' && !$doc->isRemoved())
+                                            <form method="post" action="{{ route('recheck.deleteFiles', $change) }}"
+                                                  onsubmit="return confirm('Eemaldada dokument? Failid, tekst ja isikuandmete read kustutatakse jäädavalt; otsus läheb aruandesse.')">@csrf
+                                                <x-bladewind.button size="tiny" color="red" can_submit="true">Eemalda</x-bladewind.button>
+                                            </form>
+                                        @endif
+                                    @endcan
                                     @if($doc)
                                         <a href="{{ route('document', ['document' => $doc->id]) }}#haldus"><x-bladewind.button size="tiny" color="blue" outline="true">Ava</x-bladewind.button></a>
                                     @endif
-                                    @if($doc && $change->to_status === 'public' && !$doc->visible)
-                                        <form method="post" action="{{ route('recheck.unhide', $change) }}">@csrf
-                                            <x-bladewind.button size="tiny" color="green" can_submit="true">Näita</x-bladewind.button>
+                                    @can('manage-portal')
+                                        @if($doc && $change->to_status === 'public' && !$doc->visible)
+                                            <form method="post" action="{{ route('recheck.unhide', $change) }}">@csrf
+                                                <x-bladewind.button size="tiny" color="green" can_submit="true">Näita</x-bladewind.button>
+                                            </form>
+                                        @endif
+                                        @if($doc && $change->to_status === 'public' && $doc->organisation->fetcher_type === 'delta-adr')
+                                            <form method="post" action="{{ route('recheck.refetch', $change) }}"
+                                                  onsubmit="return confirm('Lae failid allikast uuesti?')">@csrf
+                                                <x-bladewind.button size="tiny" color="blue" can_submit="true">Lae uuesti</x-bladewind.button>
+                                            </form>
+                                        @endif
+                                        <form method="post" action="{{ route('recheck.acknowledge', $change) }}">@csrf
+                                            <x-bladewind.button size="tiny" color="gray" can_submit="true">Läbivaadatud</x-bladewind.button>
                                         </form>
-                                    @endif
-                                    @if($doc && $change->to_status === 'public' && $doc->organisation->fetcher_type === 'delta-adr')
-                                        <form method="post" action="{{ route('recheck.refetch', $change) }}"
-                                              onsubmit="return confirm('Lae failid allikast uuesti?')">@csrf
-                                            <x-bladewind.button size="tiny" color="blue" can_submit="true">Lae uuesti</x-bladewind.button>
-                                        </form>
-                                    @endif
-                                    <form method="post" action="{{ route('recheck.acknowledge', $change) }}">@csrf
-                                        <x-bladewind.button size="tiny" color="gray" can_submit="true">Läbivaadatud</x-bladewind.button>
-                                    </form>
+                                    @endcan
                                 </div>
                             @endif
                         </td>

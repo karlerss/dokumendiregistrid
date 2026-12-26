@@ -15,7 +15,7 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware) {
-        // Resolve admin sessions before the gate, but never bind a document or
+        // Resolve web sessions before the gate, but never bind a document or
         // run CSRF validation for a blocked public request.
         $middleware->web(prepend: [PortalAccessGate::class]);
         $middleware->appendToPriorityList(StartSession::class, PortalAccessGate::class);

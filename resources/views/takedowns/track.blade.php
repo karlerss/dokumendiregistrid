@@ -58,7 +58,7 @@
                 @endif
             </x-bladewind.table>
 
-            @if($takedownRequest->status === \App\Models\TakedownRequest::STATUS_UNVERIFIED)
+            @if(Gate::allows('submit-takedowns') && $takedownRequest->status === \App\Models\TakedownRequest::STATUS_UNVERIFIED)
                 <div class="mt-8">
                     <h2 class="text-xl font-bold mb-2">Kinnitage oma e-posti aadress</h2>
                     <p class="text-sm text-gray-500 mb-4">

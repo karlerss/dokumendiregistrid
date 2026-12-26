@@ -35,18 +35,19 @@ class PortalAccessTest extends TestCase
         $path = '/haldus/juurdepaas';
         $this->get($path)->assertForbidden();
         $this->post($path, ['state' => 'closed'])->assertForbidden();
-        $this->withSession(['is_admin' => true])->post($path, ['state' => 'closed'])->assertRedirect($path);
+        $this->actingAsRole('admin')->post($path, ['state' => 'closed'])->assertRedirect($path);
         $this->get($path)->assertOk()->assertSee('AVA');
         $this->get('/arhiiv')->assertOk()->assertHeader('Cache-Control', 'no-store, private');
         $this->post($path, ['state' => 'open'])->assertSessionHasErrors('confirmation');
-        $this->get('/logout')->assertRedirect('/');
+        $this->post('/logout')->assertRedirect('/');
         $this->post($path, ['state' => 'open', 'confirmation' => 'AVA'])->assertStatus(451);
         $this->get('/')->assertSee('Portaal on suletud');
-        config(['compliance.admin_token' => 'test-only']);
         $this->get('/login')->assertOk();
-        $this->post('/login', ['token' => 'test-only'])->assertSessionHas('is_admin', true);
+        $admin = \App\Models\User::factory()->create()->assignRole('admin');
+        $this->post('/login', ['email' => $admin->email, 'password' => 'password'])->assertRedirect('/');
+        $this->assertAuthenticatedAs($admin);
         $this->post($path, ['state' => 'open', 'confirmation' => 'AVA'])->assertRedirect($path);
-        $this->get('/logout');
+        $this->post('/logout');
         $this->get('/arhiiv')->assertOk();
     }
 }

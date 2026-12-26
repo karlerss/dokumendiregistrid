@@ -21,17 +21,25 @@ class RemoveFailedRedactions implements ShouldQueue
     public int $tries = 1;
     public int $timeout = 3600;
 
-    public function __construct(public string $reason, public ?string $reference = null)
+    // Jobs queued before named accounts were introduced have no actor field.
+    public string $actor = BatchRedaction::ACTOR;
+
+    public function __construct(
+        public string $reason,
+        public ?string $reference = null,
+        string $actor = BatchRedaction::ACTOR,
+    )
     {
+        $this->actor = $actor;
     }
 
     public function handle(FailedRedactionRemoval $removal): void
     {
-        $result = $removal->run($this->reason, $this->reference);
+        $result = $removal->run($this->reason, $this->reference, $this->actor);
 
         ComplianceAction::create([
             'effect' => 'batch_removal_completed',
-            'actor' => BatchRedaction::ACTOR,
+            'actor' => $this->actor,
             'result' => ['reason' => $this->reason, 'reference' => $this->reference] + $result,
         ]);
     }

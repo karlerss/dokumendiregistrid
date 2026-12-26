@@ -140,8 +140,6 @@ class TakedownController extends Controller
 
     public function index(Request $request)
     {
-        $this->authorizeAdmin();
-
         $excludePublicSector = $request->boolean('exclude_public_sector');
 
         $takedownRequests = TakedownRequest::query()
@@ -164,8 +162,6 @@ class TakedownController extends Controller
 
     public function show(TakedownRequest $takedownRequest)
     {
-        $this->authorizeAdmin();
-
         // Requests about a document are handled in the document page's admin panel.
         if ($takedownRequest->document_id && $takedownRequest->document) {
             return redirect()->to(route('document', ['document' => $takedownRequest->document_id]) . '#taotlus-' . $takedownRequest->id);
@@ -185,8 +181,6 @@ class TakedownController extends Controller
      */
     public function accept(Request $request, TakedownRequest $takedownRequest)
     {
-        $this->authorizeAdmin();
-
         $action = $request->input('action', $request->boolean('remove_document') ? 'remove' : 'none');
         $validated = $request->validate([
             'action' => 'nullable|in:remove,redact,none',
@@ -236,8 +230,6 @@ class TakedownController extends Controller
 
     public function deny(Request $request, TakedownRequest $takedownRequest)
     {
-        $this->authorizeAdmin();
-
         $validated = $request->validate([
             'resolution_note' => 'required|string|max:5000',
         ]);
@@ -282,12 +274,5 @@ class TakedownController extends Controller
     private function takedownFacts(TakedownRequest $takedownRequest): array
     {
         return $takedownRequest->reviewFacts();
-    }
-
-    private function authorizeAdmin(): void
-    {
-        if (!session('is_admin')) {
-            abort(403);
-        }
     }
 }

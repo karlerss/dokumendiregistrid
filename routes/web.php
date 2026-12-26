@@ -6,6 +6,7 @@ use App\Http\Controllers\MainController;
 use App\Http\Controllers\PiiController;
 use App\Http\Controllers\PortalAccessController;
 use App\Http\Controllers\RecheckController;
+use App\Http\Controllers\SessionController;
 use App\Http\Controllers\SitemapsController;
 use App\Http\Controllers\TakedownController;
 use Illuminate\Support\Facades\Route;
@@ -13,66 +14,73 @@ use Illuminate\Support\Facades\Route;
 Route::get('/', [MainController::class, 'index']);
 Route::get('/dokumendid/{document}/{slug?}', [MainController::class, 'show'])->name('document');
 Route::get('/toimikud/{slug}', [MainController::class, 'dossier'])->name('dossier');
-Route::post('/documents/{document}/summarize', [MainController::class, 'summarize'])->name('summarize');
-
 Route::get('/arhiiv', [MainController::class, 'archive'])->name('archive');
 Route::get('/arhiiv/{orgSlug}', [MainController::class, 'archiveOrg'])->name('archiveOrg');
 Route::get('/arhiiv/{orgSlug}/{year}', [MainController::class, 'archiveYear'])->name('archiveYear');
 Route::get('/arhiiv/{orgSlug}/{year}/{month}', [MainController::class, 'archiveMonth'])->name('archiveMonth');
-
 Route::get('/projektist', [MainController::class, 'about'])->name('about');
 
-Route::delete('/dokumendid/{document}', [MainController::class, 'destroy'])->name('document.destroy');
-Route::post('/dokumendid/{document}/reindex', [MainController::class, 'reindex'])->name('document.reindex');
-Route::delete('/files/{file}', [MainController::class, 'deleteFile'])->name('file.destroy');
-Route::post('/files/{file}/replace', [MainController::class, 'replaceFile'])->name('file.replace');
+Route::middleware('can:submit-takedowns')->group(function () {
+    Route::post('/dokumendid/{document}/eemaldamistaotlus', [TakedownController::class, 'store'])->name('takedowns.store');
+    Route::post('/eemaldamistaotlus/{takedownRequest}/kinnita', [TakedownController::class, 'verify'])->name('takedowns.verify');
+    Route::post('/eemaldamistaotlus/{takedownRequest}/saada-uuesti', [TakedownController::class, 'resend'])->name('takedowns.resend');
+});
 
-Route::post('/dokumendid/{document}/otsus', [DocumentAdminController::class, 'decide'])->name('document.decide');
+Route::get('/eemaldamistaotlus/{takedownRequest}', [TakedownController::class, 'track'])->name('takedowns.track')->can('track-takedowns');
 
-Route::post('/dokumendid/{document}/eemaldamistaotlus', [TakedownController::class, 'store'])->name('takedowns.store');
+Route::middleware('can:view-compliance')->group(function () {
+    Route::get('/haldus/eemaldamistaotlused', [TakedownController::class, 'index'])->name('takedowns.index');
+    Route::get('/haldus/eemaldamistaotlused/{takedownRequest}', [TakedownController::class, 'show'])->name('takedowns.show');
 
-Route::get('/eemaldamistaotlus/{takedownRequest}', [TakedownController::class, 'track'])->name('takedowns.track');
-Route::post('/eemaldamistaotlus/{takedownRequest}/kinnita', [TakedownController::class, 'verify'])->name('takedowns.verify');
-Route::post('/eemaldamistaotlus/{takedownRequest}/saada-uuesti', [TakedownController::class, 'resend'])->name('takedowns.resend');
+    Route::get('/haldus/kontroll', [RecheckController::class, 'index'])->name('recheck.index');
 
-Route::get('/haldus/eemaldamistaotlused', [TakedownController::class, 'index'])->name('takedowns.index');
-Route::get('/haldus/eemaldamistaotlused/{takedownRequest}', [TakedownController::class, 'show'])->name('takedowns.show');
-Route::post('/haldus/eemaldamistaotlused/{takedownRequest}/rahulda', [TakedownController::class, 'accept'])->name('takedowns.accept');
-Route::post('/haldus/eemaldamistaotlused/{takedownRequest}/keeldu', [TakedownController::class, 'deny'])->name('takedowns.deny');
+    Route::get('/haldus/isikuandmed', [PiiController::class, 'index'])->name('pii.index');
+    Route::get('/haldus/isikuandmed/{document}', [PiiController::class, 'show'])->name('pii.show');
+});
 
-Route::get('/haldus/kontroll', [RecheckController::class, 'index'])->name('recheck.index');
-Route::post('/haldus/kontroll/{change}/kinnita', [RecheckController::class, 'acknowledge'])->name('recheck.acknowledge');
-Route::post('/haldus/kontroll/{change}/peida', [RecheckController::class, 'hide'])->name('recheck.hide');
-Route::post('/haldus/kontroll/{change}/naita', [RecheckController::class, 'unhide'])->name('recheck.unhide');
-Route::post('/haldus/kontroll/{change}/kustuta-failid', [RecheckController::class, 'deleteFiles'])->name('recheck.deleteFiles');
-Route::post('/haldus/kontroll/{change}/lae-uuesti', [RecheckController::class, 'refetch'])->name('recheck.refetch');
-Route::post('/haldus/kontroll/{change}/ignoreeri', [RecheckController::class, 'ignore'])->name('recheck.ignore');
-Route::post('/haldus/kontroll/kinnita-koik', [RecheckController::class, 'acknowledgeAll'])->name('recheck.acknowledgeAll');
+Route::middleware('can:manage-portal')->group(function () {
+    Route::post('/documents/{document}/summarize', [MainController::class, 'summarize'])->name('summarize');
+    Route::delete('/dokumendid/{document}', [MainController::class, 'destroy'])->name('document.destroy');
+    Route::post('/dokumendid/{document}/reindex', [MainController::class, 'reindex'])->name('document.reindex');
+    Route::delete('/files/{file}', [MainController::class, 'deleteFile'])->name('file.destroy');
+    Route::post('/files/{file}/replace', [MainController::class, 'replaceFile'])->name('file.replace');
 
-Route::get('/haldus/isikuandmed', [PiiController::class, 'index'])->name('pii.index');
-Route::post('/haldus/isikuandmed/redigeeri-koik', [PiiController::class, 'redactAll'])->name('pii.redactAll');
-Route::post('/haldus/isikuandmed/redigeeri-filtreeritud', [PiiController::class, 'redactFiltered'])->name('pii.redactFiltered');
-Route::post('/haldus/isikuandmed/eemalda-vead', [PiiController::class, 'removeFailed'])->name('pii.removeFailed');
-Route::get('/haldus/isikuandmed/{document}', [PiiController::class, 'show'])->name('pii.show');
-Route::post('/haldus/isikuandmed/{document}/ekstrakti', [PiiController::class, 'extract'])->name('pii.extract');
-Route::post('/haldus/isikuandmed/{document}/redigeeri', [PiiController::class, 'redact'])->name('pii.redact');
-Route::post('/haldus/isikuandmed/{document}/peida', [PiiController::class, 'hide'])->name('pii.hide');
-Route::post('/haldus/isikuandmed/{document}/naita', [PiiController::class, 'unhide'])->name('pii.unhide');
-Route::post('/haldus/isikuandmed/subjekt/{subject}', [PiiController::class, 'override'])->name('pii.override');
-Route::post('/haldus/isikuandmed/ekstraktsioon/{extraction}/uuesti', [PiiController::class, 'retry'])->name('pii.retry');
-Route::post('/haldus/isikuandmed/hinnang/{assessment}/labivaadatud', [PiiController::class, 'acknowledge'])->name('pii.acknowledge');
-Route::post('/haldus/isikuandmed/redigeerimine/{redaction}/taasta', [PiiController::class, 'revert'])->name('pii.revert');
-Route::post('/haldus/isikuandmed/redigeerimine/{redaction}/failid-uuesti', [PiiController::class, 'retryFiles'])->name('pii.retryFiles');
+    Route::post('/dokumendid/{document}/otsus', [DocumentAdminController::class, 'decide'])->name('document.decide');
 
-Route::get('/haldus/juurdepaas', [PortalAccessController::class, 'show'])->name('portal.access');
-Route::post('/haldus/juurdepaas', [PortalAccessController::class, 'update'])->name('portal.update');
+    Route::post('/haldus/eemaldamistaotlused/{takedownRequest}/rahulda', [TakedownController::class, 'accept'])->name('takedowns.accept');
+    Route::post('/haldus/eemaldamistaotlused/{takedownRequest}/keeldu', [TakedownController::class, 'deny'])->name('takedowns.deny');
 
-Route::post('/_file-grant', [FileSessionController::class, 'grant']);
+    Route::post('/haldus/kontroll/{change}/kinnita', [RecheckController::class, 'acknowledge'])->name('recheck.acknowledge');
+    Route::post('/haldus/kontroll/{change}/peida', [RecheckController::class, 'hide'])->name('recheck.hide');
+    Route::post('/haldus/kontroll/{change}/naita', [RecheckController::class, 'unhide'])->name('recheck.unhide');
+    Route::post('/haldus/kontroll/{change}/kustuta-failid', [RecheckController::class, 'deleteFiles'])->name('recheck.deleteFiles');
+    Route::post('/haldus/kontroll/{change}/lae-uuesti', [RecheckController::class, 'refetch'])->name('recheck.refetch');
+    Route::post('/haldus/kontroll/{change}/ignoreeri', [RecheckController::class, 'ignore'])->name('recheck.ignore');
+    Route::post('/haldus/kontroll/kinnita-koik', [RecheckController::class, 'acknowledgeAll'])->name('recheck.acknowledgeAll');
+
+    Route::post('/haldus/isikuandmed/redigeeri-koik', [PiiController::class, 'redactAll'])->name('pii.redactAll');
+    Route::post('/haldus/isikuandmed/redigeeri-filtreeritud', [PiiController::class, 'redactFiltered'])->name('pii.redactFiltered');
+    Route::post('/haldus/isikuandmed/eemalda-vead', [PiiController::class, 'removeFailed'])->name('pii.removeFailed');
+    Route::post('/haldus/isikuandmed/{document}/ekstrakti', [PiiController::class, 'extract'])->name('pii.extract');
+    Route::post('/haldus/isikuandmed/{document}/redigeeri', [PiiController::class, 'redact'])->name('pii.redact');
+    Route::post('/haldus/isikuandmed/{document}/peida', [PiiController::class, 'hide'])->name('pii.hide');
+    Route::post('/haldus/isikuandmed/{document}/naita', [PiiController::class, 'unhide'])->name('pii.unhide');
+    Route::post('/haldus/isikuandmed/subjekt/{subject}', [PiiController::class, 'override'])->name('pii.override');
+    Route::post('/haldus/isikuandmed/ekstraktsioon/{extraction}/uuesti', [PiiController::class, 'retry'])->name('pii.retry');
+    Route::post('/haldus/isikuandmed/hinnang/{assessment}/labivaadatud', [PiiController::class, 'acknowledge'])->name('pii.acknowledge');
+    Route::post('/haldus/isikuandmed/redigeerimine/{redaction}/taasta', [PiiController::class, 'revert'])->name('pii.revert');
+    Route::post('/haldus/isikuandmed/redigeerimine/{redaction}/failid-uuesti', [PiiController::class, 'retryFiles'])->name('pii.retryFiles');
+
+    Route::get('/haldus/juurdepaas', [PortalAccessController::class, 'show'])->name('portal.access');
+    Route::post('/haldus/juurdepaas', [PortalAccessController::class, 'update'])->name('portal.update');
+});
+
+Route::post('/_file-grant', [FileSessionController::class, 'grant'])->can('access-portal');
 Route::match(['GET', 'POST'], '/_file-session', [FileSessionController::class, 'verify'])->withoutMiddleware('web');
 
-Route::get('login', [MainController::class, 'login'])->name('login');
-Route::post('login', [MainController::class, 'login'])->name('login.submit');
-Route::get('logout', [MainController::class, 'logout'])->name('logout');
+Route::view('login', 'login')->middleware('guest')->name('login');
+Route::post('login', [SessionController::class, 'store'])->middleware(['guest', 'throttle:login'])->name('login.submit');
+Route::post('logout', [SessionController::class, 'destroy'])->name('logout');
 
 Route::get('sitemap.xml', [SitemapsController::class, 'index'])->name('sitemap');
 Route::get('sitemap-pages.xml', [SitemapsController::class, 'pages'])->name('sitemap');

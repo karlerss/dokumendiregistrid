@@ -26,6 +26,7 @@
         "php-mime-mail-parser/php-mime-mail-parser": "^8.0",
         "soundasleep/html2text": "^2.1",
         "spatie/browsershot": "^5.0",
+        "spatie/laravel-permission": "^6.0",
         "symfony/dom-crawler": "^7.0"
     },
     "require-dev": {

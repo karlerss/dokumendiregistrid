@@ -100,7 +100,7 @@ class ComplianceQueueTest extends TestCase
         $this->assertSame([$shown->id], array_column($api->json('data'), 'id'));
 
         // Admins still find hidden documents.
-        $this->withSession(['is_admin' => true])->get('/?query=kaskkiri')->assertSee('Varjatud kaskkiri');
+        $this->actingAsRole('admin')->get('/?query=kaskkiri')->assertSee('Varjatud kaskkiri');
     }
 
     public function test_removed_document_returns_410(): void

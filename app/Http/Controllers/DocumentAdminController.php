@@ -17,10 +17,6 @@ class DocumentAdminController extends Controller
 {
     public function decide(Request $request, Document $document, AdminActions $admin)
     {
-        if (!session('is_admin')) {
-            abort(403);
-        }
-
         $data = $request->validate([
             'decision' => 'required|in:remove,redact,keep',
             'reason' => 'required|string|max:5000',

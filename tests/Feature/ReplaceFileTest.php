@@ -158,7 +158,7 @@ class ReplaceFileTest extends TestCase
         $tmpPath = $this->tempCopy(base_path('tests/__fixtures/pii_ex/julg.pdf'));
         $uploadedFile = new UploadedFile($tmpPath, 'julg.pdf', 'application/pdf', null, true);
 
-        $response = $this->withSession(['is_admin' => true])
+        $response = $this->actingAsRole('admin')
             ->post(route('file.replace', $pdfChild), [
                 'file' => $uploadedFile,
             ]);
@@ -187,7 +187,7 @@ class ReplaceFileTest extends TestCase
         $document = $this->createDocumentWithAsiceFiles();
         $file = $document->files()->first();
 
-        $response = $this->withSession(['is_admin' => true])
+        $response = $this->actingAsRole('admin')
             ->post(route('file.replace', $file), []);
 
         $response->assertSessionHasErrors('file');

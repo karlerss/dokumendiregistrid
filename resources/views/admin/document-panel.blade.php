@@ -1,5 +1,6 @@
 {{-- Admin panel on the document page: every admin view and action for one document. --}}
 @php
+    $canManage = auth()->user()->can('manage-portal');
     $item = $admin['item'];
     $pii = $admin['pii'];
     $assessment = $pii['assessment'];
@@ -55,7 +56,7 @@
             <p class="text-gray-500 mb-3">Dokumenti pole ülevaatusele märgitud.</p>
         @endif
 
-        @unless($document->isRemoved())
+        @if($canManage && !$document->isRemoved())
             <form method="post" action="{{ route('document.decide', $document) }}" id="decision-form">
                 @csrf
                 <label class="block text-gray-600">Põhjus (kohustuslik; säilib aruandes)</label>
@@ -100,7 +101,7 @@
                     </form>
                 @endif
             </div>
-        @endunless
+        @endif
     </section>
 
     {{-- 2. Takedown requests --------------------------------------------- --}}
@@ -125,34 +126,36 @@
                 @if($t->isResolved())
                     <div class="text-gray-600 mt-1">Lahendatud {{ $t->resolved_at?->format('d.m.Y H:i') }}@if($t->resolution_note): {{ $t->resolution_note }}@endif</div>
                 @elseif($t->status === \App\Models\TakedownRequest::STATUS_PENDING)
-                    <form method="post" action="{{ route('takedowns.accept', $t) }}" id="takedown-form-{{ $t->id }}" class="mt-2">
-                        @csrf
-                        <input type="hidden" name="action" id="takedown-action-{{ $t->id }}"/>
-                        <label class="block text-gray-600">Vastus esitajale (kohustuslik, v.a eemaldamisel)</label>
-                        <textarea name="resolution_note" rows="3" class="w-full border rounded p-2 mb-2"></textarea>
-                        <details class="mb-2">
-                            <summary class="cursor-pointer text-gray-600">Redigeerimiseks: eemaldatavad tekstid (valikuline)</summary>
-                            <textarea name="strings" rows="2" class="w-full border rounded p-2 mt-1" placeholder="Üks rida kohta; tühjaks jättes kasutatakse isikuandmete hinnangu plaani"></textarea>
-                        </details>
-                        <div class="flex flex-wrap gap-2">
-                            <x-bladewind.button size="small" color="red" can_submit="true"
-                                onclick="if(!confirm('Rahuldada ja eemaldada dokument jäädavalt?')) return false; document.getElementById('takedown-action-{{ $t->id }}').value='remove';">
-                                Rahulda ja eemalda
-                            </x-bladewind.button>
-                            <x-bladewind.button size="small" color="orange" can_submit="true"
-                                onclick="if(!confirm('Rahuldada ja redigeerida isikuandmed?')) return false; document.getElementById('takedown-action-{{ $t->id }}').value='redact';">
-                                Rahulda ja redigeeri isikuandmed
-                            </x-bladewind.button>
-                            <x-bladewind.button size="small" color="green" can_submit="true"
-                                onclick="document.getElementById('takedown-action-{{ $t->id }}').value='none';">
-                                Rahulda märkusega
-                            </x-bladewind.button>
-                            <x-bladewind.button size="small" color="gray" outline="true"
-                                onclick="var f=document.getElementById('takedown-form-{{ $t->id }}'); f.action='{{ route('takedowns.deny', $t) }}'; f.submit();">
-                                Lükka tagasi
-                            </x-bladewind.button>
-                        </div>
-                    </form>
+                    @can('manage-portal')
+                        <form method="post" action="{{ route('takedowns.accept', $t) }}" id="takedown-form-{{ $t->id }}" class="mt-2">
+                            @csrf
+                            <input type="hidden" name="action" id="takedown-action-{{ $t->id }}"/>
+                            <label class="block text-gray-600">Vastus esitajale (kohustuslik, v.a eemaldamisel)</label>
+                            <textarea name="resolution_note" rows="3" class="w-full border rounded p-2 mb-2"></textarea>
+                            <details class="mb-2">
+                                <summary class="cursor-pointer text-gray-600">Redigeerimiseks: eemaldatavad tekstid (valikuline)</summary>
+                                <textarea name="strings" rows="2" class="w-full border rounded p-2 mt-1" placeholder="Üks rida kohta; tühjaks jättes kasutatakse isikuandmete hinnangu plaani"></textarea>
+                            </details>
+                            <div class="flex flex-wrap gap-2">
+                                <x-bladewind.button size="small" color="red" can_submit="true"
+                                    onclick="if(!confirm('Rahuldada ja eemaldada dokument jäädavalt?')) return false; document.getElementById('takedown-action-{{ $t->id }}').value='remove';">
+                                    Rahulda ja eemalda
+                                </x-bladewind.button>
+                                <x-bladewind.button size="small" color="orange" can_submit="true"
+                                    onclick="if(!confirm('Rahuldada ja redigeerida isikuandmed?')) return false; document.getElementById('takedown-action-{{ $t->id }}').value='redact';">
+                                    Rahulda ja redigeeri isikuandmed
+                                </x-bladewind.button>
+                                <x-bladewind.button size="small" color="green" can_submit="true"
+                                    onclick="document.getElementById('takedown-action-{{ $t->id }}').value='none';">
+                                    Rahulda märkusega
+                                </x-bladewind.button>
+                                <x-bladewind.button size="small" color="gray" outline="true"
+                                    onclick="var f=document.getElementById('takedown-form-{{ $t->id }}'); f.action='{{ route('takedowns.deny', $t) }}'; f.submit();">
+                                    Lükka tagasi
+                                </x-bladewind.button>
+                            </div>
+                        </form>
+                    @endcan
                 @else
                     <div class="text-gray-500 mt-1">E-post on kinnitamata.</div>
                 @endif
@@ -189,7 +192,7 @@
                         </span>
                         @if($c->acknowledged_at)
                             <span class="text-gray-400">· {{ $c->action ?? 'läbi vaadatud' }} {{ $c->acknowledged_at->format('d.m.Y') }}</span>
-                        @else
+                        @elseif($canManage)
                             <form method="post" action="{{ route('recheck.acknowledge', $c) }}" class="inline">@csrf <button class="underline">kinnita</button></form>
                             <form method="post" action="{{ route('recheck.ignore', $c) }}" class="inline">@csrf <button class="underline">ignoreeri</button></form>
                         @endif
@@ -210,21 +213,23 @@
         </div>
         @if($pii['flagged']) <div class="text-red-700 mb-1">Allikas piiras isikuandmete tõttu.</div> @endif
 
-        <div class="flex flex-wrap gap-3 mb-2">
-            <form method="post" action="{{ route('pii.extract', $document) }}">@csrf
-                <button class="underline text-blue-700">{{ $pii['extraction'] ? 'Uuenda ekstraktsiooni' : 'Kontrolli isikuandmeid' }}</button>
-            </form>
-            @if($assessment && !$assessment->isReviewed())
-                <form method="post" action="{{ route('pii.acknowledge', $assessment) }}">@csrf
-                    <button class="underline">Märgi hinnang läbivaadatuks</button>
+        @can('manage-portal')
+            <div class="flex flex-wrap gap-3 mb-2">
+                <form method="post" action="{{ route('pii.extract', $document) }}">@csrf
+                    <button class="underline text-blue-700">{{ $pii['extraction'] ? 'Uuenda ekstraktsiooni' : 'Kontrolli isikuandmeid' }}</button>
                 </form>
-            @endif
-        </div>
+                @if($assessment && !$assessment->isReviewed())
+                    <form method="post" action="{{ route('pii.acknowledge', $assessment) }}">@csrf
+                        <button class="underline">Märgi hinnang läbivaadatuks</button>
+                    </form>
+                @endif
+            </div>
+        @endcan
 
         @if(($la = $pii['latestAny']) && !in_array($la->status, ['done', 'too_large'], true))
             <div class="mb-2 {{ $la->status === 'failed' ? 'text-red-700' : 'text-gray-600' }}">
                 Ekstraktsioon: {{ $la->statusLabel() }} @if($la->error) · {{ $la->error }} @endif
-                @if($la->status === 'failed')
+                @if($canManage && $la->status === 'failed')
                     <form method="post" action="{{ route('pii.retry', $la) }}" class="inline">@csrf <button class="underline">proovi uuesti</button></form>
                 @endif
             </div>
@@ -260,14 +265,18 @@
                         <span class="font-semibold">{{ $s->displayName() }}</span>
                         @if($s->personal_code) <span class="font-mono text-xs">{{ $s->personal_code }}</span> @endif
                         <span class="text-gray-500">{{ $s->role }} {{ $s->organisation }}</span>
-                        <form method="post" action="{{ route('pii.override', $s) }}" class="ml-auto">@csrf
-                            <select name="context_override" class="border rounded px-1 py-1 text-xs max-w-[200px]" onchange="this.form.submit()">
-                                @foreach($pii['contexts'] as $k => $l)
-                                    <option value="{{ $k }}" @selected($s->effectiveContext() === $k)>{{ $l }}</option>
-                                @endforeach
-                            </select>
-                            <input type="hidden" name="override_note" value="{{ $s->override_note }}">
-                        </form>
+                        @can('manage-portal')
+                            <form method="post" action="{{ route('pii.override', $s) }}" class="ml-auto">@csrf
+                                <select name="context_override" class="border rounded px-1 py-1 text-xs max-w-[200px]" onchange="this.form.submit()">
+                                    @foreach($pii['contexts'] as $k => $l)
+                                        <option value="{{ $k }}" @selected($s->effectiveContext() === $k)>{{ $l }}</option>
+                                    @endforeach
+                                </select>
+                                <input type="hidden" name="override_note" value="{{ $s->override_note }}">
+                            </form>
+                        @else
+                            <span>{{ $s->effectiveContextLabel() }}</span>
+                        @endcan
                     </div>
                     @if($s->context_override)<div class="text-xs text-orange-700">muudetud (mudel: {{ $pii['contexts'][$s->context] ?? $s->context }})</div>@endif
                     <div class="text-xs text-gray-500">
@@ -294,14 +303,14 @@
                         @if($file?->original_private_location) · originaal privaatses hoidlas @endif
                     </div>
                 @endforeach
-                @unless($active->isInProgress())
+                @if($canManage && !$active->isInProgress())
                     <div class="flex gap-3 mt-2">
                         @if(in_array($active->files_status, [\App\Models\PiiRedaction::STATUS_FAILED, \App\Models\PiiRedaction::STATUS_PARTIAL], true))
                             <form method="post" action="{{ route('pii.retryFiles', $active) }}">@csrf <button class="underline text-blue-700">Proovi faile uuesti</button></form>
                         @endif
                         <form method="post" action="{{ route('pii.revert', $active) }}" onsubmit="return confirm('Taasta algne tekst ja failid?')">@csrf <button class="underline text-red-700">Taasta</button></form>
                     </div>
-                @endunless
+                @endif
             </div>
         @elseif($plan = $pii['plan'])
             <div class="border-t pt-2 mt-2">
@@ -328,7 +337,7 @@
                             @endforeach
                         </details>
                     @endif
-                    @unless($document->isRemoved())
+                    @if($canManage && !$document->isRemoved())
                         {{-- Applies exactly this plan: the "redact" decision without strings. --}}
                         <form method="post" action="{{ route('document.decide', $document) }}" class="mt-3"
                               onsubmit="return confirm('Rakendada redigeerimine? Tekst asendatakse kohe; failid asendatakse redigeeritud koopiatega ja originaalid tõstetakse privaatsesse hoidlasse.')">
@@ -339,7 +348,7 @@
                                    value="Isikuandmete hinnangu plaan ({{ $assessment->bandLabel() }}): {{ count($plan['replacements']) }} asendust eraisikute andmetes."/>
                             <x-bladewind.button size="small" color="orange" can_submit="true">Rakenda redigeerimine</x-bladewind.button>
                         </form>
-                    @endunless
+                    @endif
                 @endif
             </div>
         @endif

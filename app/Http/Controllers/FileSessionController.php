@@ -2,9 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\File;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 
@@ -16,8 +18,6 @@ final class FileSessionController extends Controller
     // grant to the file host in a POST body, never in a shareable file URL.
     public function grant(Request $request): Response
     {
-        abort_unless($request->session()->get('is_admin') === true, 403);
-
         $grant = bin2hex(random_bytes(32));
         Cache::put('file-grant:'.$grant, $request->session()->getId(), 60);
 
@@ -62,16 +62,40 @@ final class FileSessionController extends Controller
         $session->flush();
         $session->setId($id);
         $session->start();
-        if ($session->get('is_admin') !== true) {
+        $guard = Auth::guard('web');
+        $userId = $session->get($guard->getName());
+        $user = $userId ? $guard->getProvider()->retrieveById($userId) : null;
+        if (!$user?->can('access-portal')) {
             return $denied;
         }
 
-        $headers = self::HEADERS + ['X-Portal-Access' => 'admin'];
+        // The worker serves the public bucket. Readers must also match a
+        // visible document's current download, including after redaction.
+        $reviewer = $user->can('view-compliance');
+        if (!$exchange && !$reviewer && !$this->visibleFile($request)) {
+            return $denied;
+        }
+
+        $headers = self::HEADERS + ['X-Portal-Access' => $reviewer ? 'admin' : 'reader'];
         if ($exchange) {
             $headers['X-File-Session'] = Crypt::encryptString('file-session:'.$id);
             $headers['X-File-Lifetime'] = (string) (60 * config('session.lifetime'));
         }
 
         return response()->noContent(204, $headers);
+    }
+
+    private function visibleFile(Request $request): bool
+    {
+        $id = $request->header('X-File-Id', '');
+        $key = rawurldecode($request->header('X-File-Key', ''));
+        if (!ctype_digit($id) || $key === '') {
+            return false;
+        }
+
+        return File::whereKey($id)
+            ->whereHas('document', fn ($query) => $query->visible()->whereNull('removed_at'))
+            ->whereRaw('CASE WHEN original_withheld THEN redacted_location ELSE location END = ?', [$key])
+            ->exists();
     }
 }

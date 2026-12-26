@@ -10,7 +10,7 @@
 @endsection
 
 @section('content')
-    @php($privateFiles = session('is_admin') === true && !app(\App\Support\PortalAccess::class)->isOpen())
+    @php($privateFiles = auth()->user()?->can('access-portal') && !app(\App\Support\PortalAccess::class)->isOpen())
     <div class="px-4">
         <div class="container mx-auto bg-white mb-8">
             <h1 class="text-3xl mb-4 font-bold">{{ $document->title }}</h1>
@@ -74,7 +74,7 @@
                             <td class="text-right">Juurdepääsupiirang</td>
                             <td class="!text-gray-900">{{ $document->restriction }}</td>
                         </tr>
-                        @if(session('is_admin'))
+                        @if($admin)
                             <tr>
                                 <td class="text-right">Allika seis (admin)</td>
                                 <td class="!text-gray-900">
@@ -91,7 +91,7 @@
                                 </td>
                             </tr>
                         @endif
-                        @if(session('is_admin'))
+                        @if($admin)
                             <tr>
                                 <td class="text-right">Isikuandmed (admin)</td>
                                 <td class="!text-gray-900">
@@ -106,7 +106,7 @@
                                         @endif
                                     @elseif($document->latestPiiExtraction)
                                         <a class="underline" href="#isikuandmed">ekstraktsioon: {{ $document->latestPiiExtraction->statusLabel() }}</a>
-                                    @else
+                                    @elseif(auth()->user()->can('manage-portal'))
                                         <form method="post" action="{{ route('pii.extract', $document) }}" class="inline">@csrf
                                             <button class="underline text-blue-700">Kontrolli isikuandmeid</button>
                                         </form>
@@ -146,16 +146,18 @@
                                 </td>
                             </tr>
                         @endif
-                        <tr>
-                            <td></td>
-                            <td>
-                                <a href="#"
-                                   class="text-blue-500 hover:underline cursor-pointer"
-                                   onclick="showModal('takedown-request')">
-                                    Taotle dokumendi eemaldamist või parandamist
-                                </a>
-                            </td>
-                        </tr>
+                        @can('submit-takedowns')
+                            <tr>
+                                <td></td>
+                                <td>
+                                    <a href="#"
+                                       class="text-blue-500 hover:underline cursor-pointer"
+                                       onclick="showModal('takedown-request')">
+                                        Taotle dokumendi eemaldamist või parandamist
+                                    </a>
+                                </td>
+                            </tr>
+                        @endcan
                     </x-bladewind.table>
                 </div>
                 <div class="md:col-span-1 col-span-2">
@@ -178,87 +180,89 @@
                             </div>
                         </x-bladewind.modal>
                     @endif
-                    <div class="container mx-auto bg-white mb-8">
-                        <x-bladewind.modal
-                            name="takedown-request"
-                            title="Dokumendi eemaldamise taotlus"
-                            size="medium"
-                            show_action_buttons="false">
-                            <div class="text-sm text-gray-500 mt-2">
-                                <p class="mb-4">
-                                    Palun tutvuge <a href="/projektist" class="underline">isikuandmete töötlemise põhimõtetega</a>.
-                                </p>
-                                <p class="mb-4">
-                                    Kui dokument sisaldab teie isikuandmeid, on teil IKÜM Art 21 alusel õigus
-                                    esitada isikuandmete töötlemisele vastuväide. Kuna töötleme avalikes dokumentides
-                                    sisalduvaid andmeid avalikes huvides, selgitage vastuväites lühidalt, miks
-                                    teie konkreetsest olukorrast tulenevalt ei peaks neid isikuandmeid sellisel viisil töötlema.
-                                </p>
-                                <p class="mb-4">
-                                    Pärast taotluse esitamist saadame teie e-posti aadressile 6-kohalise kinnituskoodi.
-                                    Taotlus vaadatakse läbi pärast e-posti aadressi kinnitamist.
-                                </p>
-                            </div>
+                    @can('submit-takedowns')
+                        <div class="container mx-auto bg-white mb-8">
+                            <x-bladewind.modal
+                                name="takedown-request"
+                                title="Dokumendi eemaldamise taotlus"
+                                size="medium"
+                                show_action_buttons="false">
+                                <div class="text-sm text-gray-500 mt-2">
+                                    <p class="mb-4">
+                                        Palun tutvuge <a href="/projektist" class="underline">isikuandmete töötlemise põhimõtetega</a>.
+                                    </p>
+                                    <p class="mb-4">
+                                        Kui dokument sisaldab teie isikuandmeid, on teil IKÜM Art 21 alusel õigus
+                                        esitada isikuandmete töötlemisele vastuväide. Kuna töötleme avalikes dokumentides
+                                        sisalduvaid andmeid avalikes huvides, selgitage vastuväites lühidalt, miks
+                                        teie konkreetsest olukorrast tulenevalt ei peaks neid isikuandmeid sellisel viisil töötlema.
+                                    </p>
+                                    <p class="mb-4">
+                                        Pärast taotluse esitamist saadame teie e-posti aadressile 6-kohalise kinnituskoodi.
+                                        Taotlus vaadatakse läbi pärast e-posti aadressi kinnitamist.
+                                    </p>
+                                </div>
 
+
+                                @if($errors->any())
+                                    <div class="mb-4">
+                                        <x-bladewind.alert type="error">
+                                            <ul class="list-disc list-inside">
+                                                @foreach($errors->all() as $error)
+                                                    <li>{{ $error }}</li>
+                                                @endforeach
+                                            </ul>
+                                        </x-bladewind.alert>
+                                    </div>
+                                @endif
+
+                                <form action="{{ route('takedowns.store', $document) }}" method="post">
+                                    @csrf
+                                    <div class="grid grid-cols-2 gap-4">
+                                        <div class="md:col-span-1 col-span-2">
+                                            <x-bladewind.input
+                                                name="author_name"
+                                                label="Teie nimi"
+                                                required="true"
+                                                selected_value="{{ old('author_name') }}"/>
+                                        </div>
+                                        <div class="md:col-span-1 col-span-2">
+                                            <x-bladewind.input
+                                                name="author_email"
+                                                type="email"
+                                                label="Teie e-post"
+                                                required="true"
+                                                selected_value="{{ old('author_email') }}"/>
+                                        </div>
+                                    </div>
+                                    <x-bladewind.select
+                                        name="legal_basis"
+                                        required="true"
+                                        placeholder="Õiguslik alus"
+                                        data="manual"
+                                        selected_value="{{ old('legal_basis') }}">
+                                        @foreach(\App\Models\TakedownRequest::LEGAL_BASES as $basis)
+                                            <x-bladewind.select.item :label="$basis" :value="$basis"/>
+                                        @endforeach
+                                    </x-bladewind.select>
+                                    <x-bladewind.textarea
+                                        name="objection_note"
+                                        label="Selgitus"
+                                        rows="4"
+                                        selected_value="{{ old('objection_note') }}"></x-bladewind.textarea>
+                                    <x-bladewind.button can_submit="true">
+                                        Esita taotlus
+                                    </x-bladewind.button>
+                                </form>
+                            </x-bladewind.modal>
 
                             @if($errors->any())
-                                <div class="mb-4">
-                                    <x-bladewind.alert type="error">
-                                        <ul class="list-disc list-inside">
-                                            @foreach($errors->all() as $error)
-                                                <li>{{ $error }}</li>
-                                            @endforeach
-                                        </ul>
-                                    </x-bladewind.alert>
-                                </div>
+                                <script>
+                                    document.addEventListener('DOMContentLoaded', () => showModal('takedown-request'));
+                                </script>
                             @endif
-
-                            <form action="{{ route('takedowns.store', $document) }}" method="post">
-                                @csrf
-                                <div class="grid grid-cols-2 gap-4">
-                                    <div class="md:col-span-1 col-span-2">
-                                        <x-bladewind.input
-                                            name="author_name"
-                                            label="Teie nimi"
-                                            required="true"
-                                            selected_value="{{ old('author_name') }}"/>
-                                    </div>
-                                    <div class="md:col-span-1 col-span-2">
-                                        <x-bladewind.input
-                                            name="author_email"
-                                            type="email"
-                                            label="Teie e-post"
-                                            required="true"
-                                            selected_value="{{ old('author_email') }}"/>
-                                    </div>
-                                </div>
-                                <x-bladewind.select
-                                    name="legal_basis"
-                                    required="true"
-                                    placeholder="Õiguslik alus"
-                                    data="manual"
-                                    selected_value="{{ old('legal_basis') }}">
-                                    @foreach(\App\Models\TakedownRequest::LEGAL_BASES as $basis)
-                                        <x-bladewind.select.item :label="$basis" :value="$basis"/>
-                                    @endforeach
-                                </x-bladewind.select>
-                                <x-bladewind.textarea
-                                    name="objection_note"
-                                    label="Selgitus"
-                                    rows="4"
-                                    selected_value="{{ old('objection_note') }}"></x-bladewind.textarea>
-                                <x-bladewind.button can_submit="true">
-                                    Esita taotlus
-                                </x-bladewind.button>
-                            </form>
-                        </x-bladewind.modal>
-
-                        @if($errors->any())
-                            <script>
-                                document.addEventListener('DOMContentLoaded', () => showModal('takedown-request'));
-                            </script>
-                        @endif
-                    </div>
+                        </div>
+                    @endcan
 
                     @if($document->ai_title)
                         <div class="ai-summary">
@@ -266,7 +270,7 @@
                             <div class="text-lg font-bold mb-2">{{$document->ai_title}}</div>
                             <div class="">{!! clean($document->ai_summary, 'ai_summary') !!}</div>
                         </div>
-                    @elseif(session('is_admin'))
+                    @elseif(auth()->user()?->can('manage-portal'))
                         @php($summaryContentLength = strlen($document->getContentsForSummary()))
                         @if($summaryContentLength < 16000 && $summaryContentLength > 100)
                             <div class="flex justify-center">
@@ -320,16 +324,20 @@
                 </div>
                 <div class="md:col-span-3 col-span-4">
                     @foreach($document->files as $file)
+                        @php($fileUrl = $file->url)
+                        @if($privateFiles && !$admin && $fileUrl)
+                            @php($fileUrl .= '?file_id='.$file->id)
+                        @endif
                         <div data-file-id="{{$file->id}}" class="hidden">
                             <x-bladewind.card>
                                 <x-slot:header>
                                     <div class="flex px-4 pt-5 pb-3">
                                         <div
                                             class="uppercase tracking-wide text-xs text-gray-500/90 mb-2">
-                                            @if($file->url)
+                                            @if($fileUrl)
                                                 <a
                                                     class="underline"
-                                                    href="{{$file->url}}">{{$file->name}}</a>
+                                                    href="{{$fileUrl}}">{{$file->name}}</a>
                                             @else
                                                 <span title="Originaalfail on eemaldatud">{{$file->name}}</span>
                                             @endif
@@ -345,7 +353,7 @@
                                                 id="switch-text-{{$file->id}}"
                                             >Tekst
                                             </button>
-                                            @if(session('is_admin'))
+                                            @if(auth()->user()?->can('manage-portal'))
                                                 <form action="{{route('file.replace', $file)}}" method="post"
                                                       enctype="multipart/form-data" style="display: inline;">
                                                     @csrf
@@ -379,12 +387,12 @@
                                             <x-bladewind.alert type="info" shade="faint">Originaalfail on isikuandmete kaitseks eemaldatud. Redigeeritud tekst on saadaval vahekaardil „Tekst“.</x-bladewind.alert>
                                         @elseif($file->redacted_location)
                                             @if(\Illuminate\Support\Str::endsWith($file->redacted_location, '.pdf'))
-                                                <iframe {{ $privateFiles ? 'data-file-src' : 'src' }}="{{$file->url}}" style="width: 100%; height: 90vh"></iframe>
+                                                <iframe {{ $privateFiles ? 'data-file-src' : 'src' }}="{{$fileUrl}}" style="width: 100%; height: 90vh"></iframe>
                                             @else
                                                 <pre style="white-space: pre-wrap;">{{$file->contents}}</pre>
                                             @endif
                                         @elseif($privateFiles && ($file->parsed_with === \App\Lib\Parser\DocxParser::class || $file->getExtension() === 'xlsx'))
-                                            <p>Office’i faili vaatamiseks <a class="underline" href="{{ $file->url }}">laadi fail alla</a>.</p>
+                                            <p>Office’i faili vaatamiseks <a class="underline" href="{{ $fileUrl }}">laadi fail alla</a>.</p>
                                         @else
                                         @switch($file->parsed_with)
                                             @case(\App\Lib\Parser\AsiceParser::class)
@@ -402,12 +410,12 @@
 
                                                 @break
                                             @case(\App\Lib\Parser\PdfParser::class)
-                                                <iframe {{ $privateFiles ? 'data-file-src' : 'src' }}="{{$file->url}}" style="width: 100%; height: 90vh"></iframe>
+                                                <iframe {{ $privateFiles ? 'data-file-src' : 'src' }}="{{$fileUrl}}" style="width: 100%; height: 90vh"></iframe>
                                                 @break
                                             @case(\App\Lib\Parser\DocxParser::class)
                                                 <iframe
                                                     src="about:blank"
-                                                    data-office-src="https://view.officeapps.live.com/op/view.aspx?src={!! urlencode($file->url) !!}"
+                                                    data-office-src="https://view.officeapps.live.com/op/view.aspx?src={!! urlencode($fileUrl) !!}"
                                                     class="office-iframe"
                                                     style="width: 100%; height: 90vh"></iframe>
                                                 @break
@@ -422,11 +430,11 @@
                                                 @break
                                             @default
                                                 @if($file->isImage())
-                                                    <img {{ $privateFiles ? 'data-file-src' : 'src' }}="{{$file->url}}" alt="{{$file->name}}">
+                                                    <img {{ $privateFiles ? 'data-file-src' : 'src' }}="{{$fileUrl}}" alt="{{$file->name}}">
                                                 @elseif($file->getExtension() === 'xlsx')
                                                     <iframe
                                                         src="about:blank"
-                                                        data-office-src="https://view.officeapps.live.com/op/view.aspx?src={!! urlencode($file->url) !!}"
+                                                        data-office-src="https://view.officeapps.live.com/op/view.aspx?src={!! urlencode($fileUrl) !!}"
                                                         class="office-iframe"
                                                         style="width: 100%; height: 90vh"></iframe>
                                                 @else
@@ -452,7 +460,7 @@
                     @endforeach
                 </div>
             </div>
-        @elseif($document->restriction === 'Avalik' && session('is_admin'))
+        @elseif($document->restriction === 'Avalik' && auth()->user()?->can('manage-portal'))
             <div class="container mx-auto mb-8">
                 <form action="{{route('document.reindex', $document)}}" method="post" id="reindex">
                     @csrf
@@ -474,7 +482,7 @@
                 <h2 class="text-2xl font-bold mb-4">Seosed</h2>
             </div>
             <x-docs-table
-                :documents="$document->topic->documents->filter(fn ($d) => $d->id !== $document->id && ($d->visible || session('is_admin')))"
+                :documents="$document->topic->documents->filter(fn ($d) => $d->id !== $document->id && ($d->visible || $admin))"
             ></x-docs-table>
         @endif
     </div>

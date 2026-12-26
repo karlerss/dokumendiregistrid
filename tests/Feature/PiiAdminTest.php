@@ -37,7 +37,7 @@ class PiiAdminTest extends TestCase
 
     private function asAdmin(): static
     {
-        return $this->withSession(['is_admin' => true]);
+        return $this->actingAsRole('admin');
     }
 
     private function doc(): Document
@@ -241,9 +241,9 @@ class PiiAdminTest extends TestCase
         $this->assertTrue(\App\Models\ComplianceAction::where('effect', 'batch_redaction_requested')->exists());
 
         // What the queued job does.
-        (new \App\Jobs\RedactBandsBatch(['HIGH', 'WARN'], 'Tuvastati ebaproportsionaalne risk eraelu puutumatusele.'))->handle(app(\App\Lib\Compliance\BatchRedaction::class));
+        Queue::pushed(\App\Jobs\RedactBandsBatch::class)->sole()->handle(app(\App\Lib\Compliance\BatchRedaction::class));
         $this->assertSame($doc->id, PiiRedaction::sole()->document_id);
-        $this->assertSame('haldus:pakett', \App\Models\ReviewItem::where('document_id', $doc->id)->sole()->decided_by);
+        $this->assertSame('user:'.auth()->id(), \App\Models\ReviewItem::where('document_id', $doc->id)->sole()->decided_by);
         $summary = \App\Models\ComplianceAction::where('effect', 'batch_redaction_completed')->sole()->result;
         $this->assertSame(1, $summary['redact']);
     }
@@ -274,10 +274,10 @@ class PiiAdminTest extends TestCase
         Queue::assertPushed(\App\Jobs\RedactBandsBatch::class, fn($job) => $job->documentIds === [$inFilter->id]);
 
         // What the queued job does.
-        (new \App\Jobs\RedactBandsBatch([], $reason, null, [$inFilter->id]))->handle(app(\App\Lib\Compliance\BatchRedaction::class));
+        Queue::pushed(\App\Jobs\RedactBandsBatch::class)->sole()->handle(app(\App\Lib\Compliance\BatchRedaction::class));
         $this->assertSame([$inFilter->id], PiiRedaction::pluck('document_id')->all());
         $item = \App\Models\ReviewItem::where('document_id', $inFilter->id)->sole();
-        $this->assertSame(['redact', 'haldus:pakett', $reason], [$item->decision, $item->decided_by, $item->decision_reason]);
+        $this->assertSame(['redact', 'user:'.auth()->id(), $reason], [$item->decision, $item->decided_by, $item->decision_reason]);
 
         // Once redacted, the row no longer offers the button.
         $this->asAdmin()->get(route('pii.index', ['review' => 'all']))->assertOk()->assertDontSee(route('pii.redact', $inFilter));
@@ -312,11 +312,11 @@ class PiiAdminTest extends TestCase
         $this->assertFalse($failed->fresh()->isRemoved(), 'nothing removed until the job runs');
 
         // What the queued job does.
-        (new \App\Jobs\RemoveFailedRedactions($reason))->handle(app(\App\Lib\Compliance\FailedRedactionRemoval::class));
+        Queue::pushed(\App\Jobs\RemoveFailedRedactions::class)->sole()->handle(app(\App\Lib\Compliance\FailedRedactionRemoval::class));
         $this->assertTrue($failed->fresh()->isRemoved());
         $this->assertFalse($fixed->fresh()->isRemoved());
         $item = \App\Models\ReviewItem::where('document_id', $failed->id)->sole();
-        $this->assertSame([\App\Models\ReviewItem::DECISION_REMOVE, 'haldus:pakett', $reason], [$item->decision, $item->decided_by, $item->decision_reason]);
+        $this->assertSame([\App\Models\ReviewItem::DECISION_REMOVE, 'user:'.auth()->id(), $reason], [$item->decision, $item->decided_by, $item->decision_reason]);
         $this->assertSame([$failed->id], \App\Models\ComplianceAction::where('effect', 'batch_removal_completed')->sole()->result['removed']);
 
         $this->asAdmin()->from(route('pii.index'))->post(route('pii.removeFailed'), ['reason' => $reason])->assertSessionHas('error');
@@ -426,8 +426,9 @@ class PiiAdminTest extends TestCase
         $doc = $this->doc();
         $this->assessed($doc);
         $this->asAdmin()->get(route('document', ['document' => $doc->id]))->assertOk()->assertSee('Isikuandmed (admin)')->assertSee('Hoiatus');
+        auth()->logout();
         $this->flushSession();
-        $this->withSession(['is_admin' => false])->get(route('document', ['document' => $doc->id]))->assertOk()->assertDontSee('Isikuandmed (admin)');
+        $this->get(route('document', ['document' => $doc->id]))->assertOk()->assertDontSee('Isikuandmed (admin)');
 
         $doc->files->first()->update(['original_withheld' => true]);
         $doc->update(['redacted_at' => now()]);

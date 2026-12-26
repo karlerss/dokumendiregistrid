@@ -84,7 +84,7 @@
                 @endif
             </x-bladewind.table>
 
-            @unless($takedownRequest->isResolved())
+            @if(!$takedownRequest->isResolved() && auth()->user()->can('manage-portal'))
                 <div class="mt-8 max-w-2xl">
                     <h2 class="text-xl font-bold mb-4">Lahenda taotlus</h2>
 
@@ -151,7 +151,7 @@
                         </div>
                     </form>
                 </div>
-            @endunless
+            @endif
         </div>
     </div>
 @stop

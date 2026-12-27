@@ -30,9 +30,35 @@ class PromptBuilder
         }
     }
 
-    public static function systemPrompt(): string
+    public static function systemPrompt(bool $continuation = false): string
     {
-        return file_get_contents(resource_path('prompts/pii_extract_v' . Extractor::PROMPT_VERSION . '.md'));
+        $prompt = file_get_contents(resource_path('prompts/pii_extract_v' . Extractor::PROMPT_VERSION . '.md'));
+        if ($continuation) {
+            $prompt .= "\nIf the input starts with a Context block, use it only to interpret roles and references "
+                . "in the Text block. Extract people and evidence only from the Text block. "
+                . "Do not assume people with the same name are identical.";
+        }
+        return $prompt;
+    }
+
+    /** Repeat a bounded introduction from this file, outside the ranges being extracted. */
+    private function context(string $source, int $offset, int $limit): string
+    {
+        if ($limit < 2048 || !preg_match('/^(body|page|html):(-?\d+)(?::\d+)?$/', $source, $match)) {
+            return '';
+        }
+        $file = $match[2];
+        $first = $match[1] === 'page' ? "page:$file:1" : $source;
+        $budget = min(3200, intdiv($limit, 8));
+        $context = '';
+        foreach (['organisation', 'type', 'title', "filename:$file"] as $field) {
+            if (isset($this->surfaces[$field])) {
+                $context .= $field.': '.mb_substr($this->surfaces[$field], 0, 160)."\n";
+            }
+        }
+        $intro = $this->surfaces[$first] ?? '';
+        $context .= mb_substr($intro, 0, $first === $source ? min($offset, $budget) : $budget);
+        return $context === '' ? '' : "## Context\n".mb_substr($context, 0, $budget)."\n\n## Text\n";
     }
 
     /** @return string[] */
@@ -76,7 +102,9 @@ class PromptBuilder
                 if (mb_strlen($heading) >= $limit) {
                     $heading = '';
                 }
-                $prefix = ($chunk === '' ? '' : "\n\n") . $heading;
+                $prefix = $chunk === '' && $index > 0
+                    ? $this->context($key, $offset, $limit).$heading
+                    : ($chunk === '' ? '' : "\n\n").$heading;
                 $budget = $limit - mb_strlen($chunk) - mb_strlen($prefix);
                 if ($budget <= 0 || ($chunk !== '' && $budget < min(64, $length - $offset))) {
                     $this->chunks[$index++] = $chunk;

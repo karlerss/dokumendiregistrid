@@ -105,6 +105,27 @@ class DetectionStagesTest extends TestCase
         $this->assertSame([0, 1, 2], collect($builder->ranges())->flatten(1)->pluck('offset')->all());
     }
 
+    public function test_later_pages_receive_only_their_own_bounded_introduction_as_context(): void
+    {
+        config(['pii.max_input_chars' => 4096]);
+        $input = new DocumentContent(['coverage' => [], 'surfaces' => [
+            'title' => 'Minutes', 'body:10' => 'Unrelated attachment',
+            'filename:-17' => 'Minutes.pdf', 'page:-17:1' => 'Committee chair: Mari Maasikas',
+            'page:-17:2' => str_repeat('õ', 5000).'The end',
+        ]]);
+        $builder = new PromptBuilder($input);
+        $chunks = $builder->chunks();
+        $this->assertCount(2, $chunks);
+        $this->assertLessThanOrEqual(4096, mb_strlen($chunks[1]));
+        [$context, $text] = explode("## Text\n", $chunks[1], 2);
+        $this->assertStringContainsString('Minutes.pdf', $context);
+        $this->assertStringContainsString('Committee chair: Mari Maasikas', $context);
+        $this->assertStringNotContainsString('Unrelated attachment', $context);
+        $this->assertStringNotContainsString('Mari Maasikas', $text);
+        $this->assertStringEndsWith('The end', $text);
+        $this->assertSame(['page:-17:2'], array_column($builder->ranges()[1], 'source'));
+    }
+
     public function test_scheduler_assesses_both_selected_extractions_and_never_queues_them_again(): void
     {
         Queue::fake();

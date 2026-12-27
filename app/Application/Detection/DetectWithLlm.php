@@ -17,7 +17,7 @@ use Illuminate\Support\Facades\DB;
 /** Requests belong to one immutable content and configuration. Failed attempts are retained. */
 final class DetectWithLlm implements Detector
 {
-    public const VERSION = 3;
+    public const VERSION = 4;
 
     public function __construct(private AiProvider $ai) {}
 
@@ -28,7 +28,6 @@ final class DetectWithLlm implements Detector
         $requests = DB::table('pii_model_requests')->where('detector_run_id', $run->id)->where('status', 'done');
         $saved = (clone $requests)->pluck('input_hash', 'chunk');
         $called = false;
-        $system = PromptBuilder::systemPrompt();
         $schema = Schema::json();
         $ranges = $builder->ranges();
         foreach ($builder->chunks() as $index => $chunk) {
@@ -58,7 +57,7 @@ final class DetectWithLlm implements Detector
                 $this->request($input + [
                     'document_id' => $content->document_id, 'requested_by' => $actor,
                     'ranges' => json_encode($ranges[$index], JSON_THROW_ON_ERROR),
-                ], $system, $chunk, $schema);
+                ], PromptBuilder::systemPrompt($index > 0), $chunk, $schema);
                 $called = true;
             } finally {
                 $lock?->release();

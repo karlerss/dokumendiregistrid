@@ -490,6 +490,9 @@ limits discovery to five documents per minute by default.
 `PII_MAX_INPUT_CHARS` Unicode characters including headings. Defaults are
 40,000 for Codex and 250,000 for the OpenAI API. Pieces of the same text
 overlap by up to 128 characters to preserve names across boundaries.
+Continuation prompts can include a short introduction from the same
+file to help interpret roles. It counts toward the prompt limit and
+stays outside the source ranges being extracted.
 Set `PII_MAX_FILE_CHARS=0` to process entire files. Older installations
 may still specify 400,000. A positive value cuts off body and page text
 at that many characters per file and marks incomplete results `too_large`.

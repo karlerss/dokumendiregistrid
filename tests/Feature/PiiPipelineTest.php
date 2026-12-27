@@ -20,7 +20,6 @@ use App\Models\Organisation;
 use App\Models\PiiAssessment;
 use App\Models\PiiExtraction;
 use App\Models\PiiRedaction;
-use App\Models\PiiSubject;
 use App\Models\Signature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Process;
@@ -62,7 +61,7 @@ class PiiPipelineTest extends TestCase
             'document_id' => $doc->id,
             'name' => 'Vastus_M.Maasikas.pdf',
             'location' => 'abc/vastus.pdf',
-            'contents' => "Austatud Mari Maasikas\n\nTeie 01.05.2025 pöördumine (isikukood 49403136515) on läbi vaadatud. Elate aadressil Pihlaka tn 3, Tammsaare küla. Vt ka Mari Maasikase varasem kiri ja Tammsaare muuseum.\n\nLugupidamisega\nAnts Ametnik\nants.ametnik@transpordiamet.ee\nTeine isik 37605030299 mainitud.",
+            'contents' => "Austatud Mari Maasikas\n\nTeie 01.05.2025 pöördumine (isikukood 49403136515) on läbi vaadatud. Elate aadressil Pihlaka tn 3, Tammsaare küla. Vt ka Mari Maasikase varasem kiri ja Tammsaare muuseum.\n\nLugupidamisega\nAnts Ametnik\nants.ametnik@transpordiamet.ee\ninfo@example.test\nTeine isik 37605030299 mainitud.",
             'html' => '<p>Austatud <b>Mari</b> Maasikas</p><p>isikukood 49403136515</p><p>Ants Ametnik</p><p>37605030299</p>',
             'parsed_with' => \App\Lib\Parser\PdfParser::class,
         ]);
@@ -135,7 +134,7 @@ class PiiPipelineTest extends TestCase
         ];
     }
 
-    public function test_extraction_grounds_merges_sweeps_and_never_touches_visibility(): void
+    public function test_worker_grounds_only_model_subjects_and_never_touches_visibility(): void
     {
         Queue::fake();
         $doc = $this->document();
@@ -147,26 +146,27 @@ class PiiPipelineTest extends TestCase
 
         $row->refresh();
         $this->assertSame(PiiExtraction::STATUS_DONE, $row->status);
+        $this->assertSame(2, $row->prompt_version);
+        $this->assertSame(['llm'], array_keys($row->detector_ids));
+        $this->assertTrue((bool)$row->full_run);
         $this->assertSame(1100, $row->input_tokens + $row->output_tokens);
         $this->assertSame('INFORMATION_REQUEST', $row->matter);
         $this->assertSame(0, Extractor::selectionQuery()->count(), 'extracted documents leave the selection');
         Queue::assertPushed(AssessDocumentPii::class);
 
         $subjects = $row->subjects()->orderBy('id')->get();
-        $this->assertCount(3, $subjects, 'hallucinated subject dropped, unattributed code swept in');
+        $this->assertEqualsCanonicalizing(['Mari Maasikas', 'Ants Ametnik'], $subjects->pluck('name')->all());
+        $this->assertNotContains('37605030299', $subjects->pluck('personal_code')->all());
+        $this->assertNotContains('info@example.test', $subjects->pluck('identifiers')->collapse()->pluck('value')->all());
 
         $mari = $subjects->firstWhere('name', 'Mari Maasikas');
+        $this->assertSame(Contexts::PRIVATE_PERSON_APPLICANT, $mari->context);
         $this->assertSame('49403136515', $mari->personal_code, 'code normalised');
         $this->assertEqualsCanonicalizing(['Mari Maasikas', 'M. M.', 'M.Maasikas', '49403136515'], $mari->verifiedForms());
         $this->assertSame(['Maasikale'], $mari->unverified_forms);
         $ids = collect($mari->identifiers);
         $this->assertTrue($ids->firstWhere('type', 'POSTAL_ADDRESS')['verified']);
         $this->assertFalse($ids->firstWhere('type', 'PHONE')['verified']);
-
-        $swept = $subjects->firstWhere('personal_code', '37605030299');
-        $this->assertNotNull($swept, 'personal code in text that the model did not attribute');
-        $this->assertSame(Contexts::UNKNOWN, $swept->context);
-        $this->assertNull($swept->name);
 
         $this->assertCount(1, $row->raw_response['dropped_subjects']);
         $this->assertTrue($doc->fresh()->visible, 'extraction never changes visibility');
@@ -188,7 +188,10 @@ class PiiPipelineTest extends TestCase
     {
         Queue::fake();
         $doc = $this->document();
-        $this->fakeAi($this->modelResponse());
+        $response = $this->modelResponse();
+        $response['subjects'][1]['context'] = Contexts::UNKNOWN;
+        $response['subjects'][1]['personal_code'] = '37605030299';
+        $this->fakeAi($response);
         $row = Extractor::request($doc, PiiExtraction::REQUESTED_BY_ADMIN);
         app(Extractor::class)->run($row);
 
@@ -197,9 +200,9 @@ class PiiPipelineTest extends TestCase
         $this->assertSame(PiiAssessment::BAND_HIGH, $assessment->band);
         $this->assertSame($assessment->id, (new Assessor())->assess($doc)->id, 'idempotent');
 
-        // Admin overrides the swept UNKNOWN subject to an official → still HIGH from Mari; re-assess creates a new row
-        $swept = PiiSubject::where('personal_code', '37605030299')->first();
-        $swept->forceFill(['context_override' => Contexts::PUBLIC_OFFICIAL_WORK_MATTER, 'overridden_at' => now()->addSecond()])->save();
+        // An admin confirms the model's unclassified signatory is an official.
+        $official = $row->subjects()->where('personal_code', '37605030299')->sole();
+        $official->forceFill(['context_override' => Contexts::PUBLIC_OFFICIAL_WORK_MATTER, 'overridden_at' => now()->addSecond()])->save();
         $assessment2 = (new Assessor())->assess($doc);
         $this->assertNotSame($assessment->id, $assessment2->id);
         $this->assertTrue($doc->fresh()->visible);

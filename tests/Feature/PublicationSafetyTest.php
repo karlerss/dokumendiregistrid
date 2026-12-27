@@ -220,6 +220,13 @@ class PublicationSafetyTest extends TestCase
 
     public function test_removal_clears_staged_and_historical_objects_candidates_evidence_and_steps(): void
     {
+        $this->mock(\App\Lib\LLM\AiProvider::class)->shouldReceive('getJsonWithUsage')->once()->andReturn([
+            'data' => ['subjects' => [[
+                'name' => 'Mari Maasikas', 'context' => Contexts::PRIVATE_PERSON_APPLICANT,
+                'identifiers' => [['type' => 'EMAIL', 'value' => 'mari@example.test', 'nature' => 'PRIVATE']],
+            ]]],
+            'input_tokens' => 100, 'output_tokens' => 30, 'model' => 'fake',
+        ]);
         $this->artisan('pipeline:run', ['document' => $this->doc->id, '--from' => 'parse', '--to' => 'assess'])->assertSuccessful();
         $this->decide();
         $path = sys_get_temp_dir().'/'.uniqid('stage-').'.txt';

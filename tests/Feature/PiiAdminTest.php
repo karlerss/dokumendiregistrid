@@ -74,6 +74,27 @@ class PiiAdminTest extends TestCase
         $this->post(route('pii.hide', $doc))->assertForbidden();
     }
 
+    public function test_review_list_ignores_diagnostics_and_obsolete_prompts(): void
+    {
+        $doc = $this->doc();
+        $current = $this->assessed($doc);
+        foreach ([
+            ['full_run' => false, 'review_reasons' => ['limited_detectors']],
+            ['prompt_version' => Extractor::PROMPT_VERSION - 1],
+        ] as $changes) {
+            $extraction = $current->extraction->replicate()->forceFill($changes);
+            $extraction->save();
+            $current->replicate()->forceFill([
+                'extraction_id' => $extraction->id, 'band' => PiiAssessment::BAND_HIGH,
+            ])->save();
+        }
+
+        $this->asAdmin()->get(route('pii.index', ['band' => 'WARN']))->assertOk()->assertSee($doc->title);
+        $this->asAdmin()->get(route('pii.index', ['band' => 'HIGH']))->assertOk()->assertDontSee($doc->title);
+        $current->extraction->update(['superseded_at' => now()]);
+        $this->asAdmin()->get(route('pii.index'))->assertOk()->assertDontSee($doc->title);
+    }
+
     public function test_index_and_show_render(): void
     {
         $doc = $this->doc();

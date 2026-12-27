@@ -21,6 +21,9 @@ final class RunDetectors
     ];
     public const ALL = ['personal-code', 'contacts', 'llm'];
 
+    // Offline detectors are available only for explicitly selected diagnostics.
+    public const DEFAULTS = ['llm'];
+
     public static function configuration(string $name): string
     {
         $class = self::ACTIONS[$name] ?? throw new \InvalidArgumentException('Unknown detector');
@@ -39,7 +42,7 @@ final class RunDetectors
     }
 
     /** @return list<PiiDetectorRun> */
-    public function handle(DocumentContent $content, array $detectors = self::ALL, bool $force = false, ?PiiExtraction $pending = null): array
+    public function handle(DocumentContent $content, array $detectors = self::DEFAULTS, bool $force = false, ?PiiExtraction $pending = null): array
     {
         $runs = [];
         foreach (array_unique($detectors) as $name) {
@@ -77,7 +80,7 @@ final class RunDetectors
     public function latest(DocumentContent $content, ?array $detectors = null): array
     {
         $runs = [];
-        foreach ($detectors ?? self::ALL as $name) {
+        foreach ($detectors ?? self::DEFAULTS as $name) {
             $run = PiiDetectorRun::where('content_id', $content->id)
                 ->where('detector', $name)->where('configuration', self::configuration($name))
                 ->where('status', 'done')->latest('id')->first();

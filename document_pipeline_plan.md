@@ -48,9 +48,10 @@ Relevant code includes [file replacement](app/Models/File.php),
   configured limit of 250,000. Split within files, budget for metadata and
   headings, and retain source offsets. Report incomplete coverage explicitly.
 - [Extractor](app/Lib/Pii/Extractor.php) combines selection, model requests,
-  merging, grounding, personal-code detection and persistence. Run deterministic
-  detectors independently of the model. Save each chunk response and its usage
-  so a later failure can be retried without repeating successful calls.
+  merging, grounding, personal-code detection and persistence. Use the model
+  alone for routine detection. Keep offline diagnostics opt-in and separate
+  from model assessments. Save each chunk response and its usage so a later
+  failure can be retried without repeating successful calls.
 - Give detection and planning the same inventory of content. Include filenames,
   signatures, message headers, HTML, Office comments and metadata currently
   read separately by [OriginalText](app/Lib/Pii/OriginalText.php). Distinguish
@@ -153,7 +154,6 @@ document 123 and attachment 456. The second uses authorized redaction 789.
 ```bash
 php artisan documents:parse 123
 php artisan documents:ocr 123 --file=456 --force
-php artisan pii:detect 123 --detector=personal-code
 php artisan pii:detect 123 --detector=llm
 php artisan pii:ground 123
 php artisan pii:assess 123
@@ -242,9 +242,9 @@ as a new original.
 3. **Separate parsing and OCR.** Reparse one stored file without a registry
    download or public write. Test short scans, mixed pages, nested mail, signed
    containers and unavailable converters.
-4. **Separate detection and assessment.** Run deterministic detectors with the
-   model offline. Replay stored model responses, preserve overrides and
-   reassess a specific extraction without model calls.
+4. **Separate detection and assessment.** Verify model-only detection
+   and test offline diagnostics separately. Replay stored model responses,
+   preserve overrides and reassess an extraction without model calls.
 5. **Unify decisions.** Route scheduled, batch, MCP, takedown and manual
    requests through the same eligibility and authorization checks. Confirm
    that a human KEEP survives the scheduled run for that revision.

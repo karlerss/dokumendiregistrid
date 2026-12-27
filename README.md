@@ -58,8 +58,8 @@ the search index alone does not reparse files.
 - Python 3 with the [`extract_msg`](https://pypi.org/project/extract-msg/)
   module (required for parsing Outlook `.msg` files).
 - SQLite (default database; FTS5 is used for full-text search).
-- For model-assisted extraction and summaries, configure the OpenAI API or
-  [Codex CLI](#codex-cli-driver). Offline detectors work without either.
+- For PII extraction and summaries, configure the OpenAI API or
+  [Codex CLI](#codex-cli-driver). Offline diagnostics work without either.
 
 ## Installation
 
@@ -349,13 +349,19 @@ workers then share `storage/app/private/pipeline` for private files. Keep this
 directory outside the web root and back it up with the database. Switching
 storage does not migrate existing files. Public files still require R2.
 
+Scheduled jobs, admin requests, `pii:detect` and the `detect` stage of
+`pipeline:run` default to the model alone (`--detector=llm`). **Detection
+sends document content to the configured provider.** Run it only on
+documents approved for that provider. Grounding and reassessment use saved
+results without a model call.
+
 Use the reported document, revision, file and result IDs. These examples use
 document 123, file 456 and extraction 321. Page numbers start at one.
 
 ```bash
 php artisan documents:parse 123 --file=456
 php artisan documents:ocr 123 --file=456 --pages=1,3 --force
-php artisan pii:detect 123 --detector=personal-code,contacts
+php artisan pii:detect 123
 php artisan pii:ground 123
 php artisan pii:assess 123 --extraction=321
 php artisan pipeline:run 123 --from=parse --to=assess
@@ -371,13 +377,23 @@ records attempts, elapsed time, token use and result IDs. Select history with
 For workflows involving publication, repeat the authorized `--redaction=ID`
 on resume. A forced rerun still checks authorization and evidence.
 
-Manual detection defaults to offline personal-code and contact detectors.
-For complete detection with the configured model, use
-`php artisan pipeline:run 123 --from=detect --to=assess --detector=personal-code,contacts,llm`.
-This sends document content to the configured provider. Successful chunk
-responses are reused after interruptions. Grounding and reassessment use
-saved evidence. Limited detectors, missing coverage or unresolved evidence
-require review and cannot authorize assessment-based redaction.
+Prompt v2 asks the model to omit shared organisational and group mailboxes
+and generic aliases from personal identifiers. It still extracts addresses
+that belong to individuals, including work addresses. Grounding checks the
+reported evidence against the source text and validates personal codes.
+The pipeline also checks page coverage and verifies redacted output before
+publication. These checks cannot find every person the model missed.
+
+For offline diagnostics, select the same detectors explicitly at both stages.
+These commands make no model calls. Including either diagnostic detector,
+even alongside `llm`, yields partial evidence that requires review and cannot
+authorize assessment-based redaction. Default grounding uses only the
+model's findings, even when saved diagnostics exist.
+
+```bash
+php artisan pii:detect 123 --detector=personal-code,contacts
+php artisan pii:ground 123 --detector=personal-code,contacts
+```
 
 ### Codex CLI driver
 
@@ -411,14 +427,14 @@ The driver checks the schema and requires token counts from the completed
 turn. An invalid reply or CLI failure cannot switch providers or silently
 produce an empty result.
 
-Switching drivers or models makes prior model results ineligible for reuse.
+Changing the driver, model or extraction prompt invalidates cached model results.
 The existing worker budget counts Codex input and output tokens including
 the CLI's own context. Cached input tokens are already part of the input
 count. For a one-off private check on a host without cached configuration,
 replace 123 with a document ID approved for model processing.
 
 ```bash
-AI_DRIVER=codex php artisan pipeline:run 123 --from=detect --to=assess --detector=personal-code,contacts,llm
+AI_DRIVER=codex PII_MODEL=gpt-6-luna php artisan pipeline:run 123 --from=detect --to=assess
 ```
 
 ### Approval and publication

@@ -16,7 +16,7 @@ use Illuminate\Console\Command;
 class PiiDetect extends Command
 {
     protected $signature = 'pii:detect {document} {--revision=} {--detector= : personal-code, contacts or llm (comma-separated)} {--force}';
-    protected $description = 'Run private detectors without assessment. Defaults to offline detectors.';
+    protected $description = 'Run private detectors without assessment. Defaults to the configured model only.';
 
     public function handle(Revisions $revisions, Workflow $workflow): int
     {

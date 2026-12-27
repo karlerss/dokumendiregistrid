@@ -20,13 +20,13 @@ use Illuminate\Support\Facades\DB;
 /** Compatibility workflow for the scheduled and admin extraction jobs. */
 class Extractor
 {
-    public const PROMPT_VERSION = 1;
+    public const PROMPT_VERSION = 2;
 
     public static function configuration(): string
     {
         return Revisions::digest([
             BuildDocumentContent::VERSION, ParseFile::VERSION, ParseFile::options(), RunOcr::VERSION, RunOcr::options(),
-            array_map([RunDetectors::class, 'configuration'], RunDetectors::ALL),
+            array_map([RunDetectors::class, 'configuration'], RunDetectors::DEFAULTS),
         ]);
     }
 
@@ -161,7 +161,7 @@ class Extractor
                 $revision = app(Revisions::class)->current($document);
                 app(Workflow::class)->run($revision, ['detect', 'ground'], [
                     'pending_extraction' => $extraction->id, 'actor' => $extraction->origin(),
-                    'detectors' => RunDetectors::ALL,
+                    'detectors' => RunDetectors::DEFAULTS,
                 ]);
                 $extraction->refresh();
             } catch (\Throwable $e) {

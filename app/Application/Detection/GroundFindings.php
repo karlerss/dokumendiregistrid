@@ -38,6 +38,7 @@ final class GroundFindings
             } else {
                 $existing = PiiExtraction::where('content_id', $content->id)->currentVersion()
                     ->whereIn('status', ['done', 'too_large'])->whereNull('superseded_at')
+                    ->where('configuration', Extractor::configuration())
                     ->where('detector_ids', json_encode($ids, JSON_THROW_ON_ERROR))->latest('id')->first();
                 if ($existing) {
                     return $existing;
@@ -49,7 +50,7 @@ final class GroundFindings
             if (!$content->complete) {
                 $reasons[] = 'incomplete_coverage';
             }
-            if (array_diff(RunDetectors::ALL, array_keys($ids))) {
+            if (array_keys($ids) !== RunDetectors::DEFAULTS) {
                 $reasons[] = 'limited_detectors';
             }
             $model = collect($runs)->firstWhere('detector', 'llm');

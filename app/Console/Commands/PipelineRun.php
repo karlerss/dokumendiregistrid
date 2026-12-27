@@ -26,7 +26,7 @@ final class PipelineRun extends Command
         {--revision= : Select a revision for private analysis}
         {--file= : Select one file for parsing, OCR, generation or verification}
         {--pages= : One-based OCR page numbers separated by commas}
-        {--detector= : Comma-separated personal-code,contacts,llm. Defaults to offline detectors}
+        {--detector= : Comma-separated personal-code,contacts,llm. Defaults to llm}
         {--extraction= : Assess a specific existing extraction}
         {--redaction= : Authorized redaction ID for generate, verify or publish}
         {--force : Recompute eligible private results}';
@@ -118,7 +118,9 @@ final class PipelineRun extends Command
             $options['pages'] = array_map('intval', explode(',', $pages));
         }
         if ($this->option('detector') !== null || in_array('detect', $stages, true)) {
-            $detectors = explode(',', $this->option('detector') ?? 'personal-code,contacts');
+            $detectors = $this->option('detector') === null
+                ? RunDetectors::DEFAULTS
+                : explode(',', $this->option('detector'));
             if (array_diff($detectors, RunDetectors::ALL) || !array_intersect(['detect', 'ground'], $stages)) {
                 throw new InvalidArgumentException('Select detectors from personal-code, contacts and llm for detect or ground.');
             }

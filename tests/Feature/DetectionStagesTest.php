@@ -231,14 +231,46 @@ class DetectionStagesTest extends TestCase
         $this->assertDatabaseCount('pii_extractions', 0);
         $hits = DB::table('pii_findings')->where('file_id', $body->id)->orderBy('offset')->pluck('offset')->all();
         $this->assertSame([2, 17], $hits);
-        $this->artisan('pii:ground', ['document' => $this->doc->id])->assertSuccessful();
+        $offline = ['personal-code', 'contacts'];
+        $this->artisan('pii:ground', ['document' => $this->doc->id, '--detector' => implode(',', $offline)])->assertSuccessful();
         $row = PiiExtraction::sole();
         $this->assertTrue($row->hasPartialEvidence());
         $this->assertSame(2, $row->subjects()->count());
         $this->artisan('pii:assess', ['document' => $this->doc->id, '--extraction' => $row->id])->assertSuccessful();
         $this->assertDatabaseCount('pii_assessments', 1);
         $this->assertNull($this->doc->fresh()->redacted_at);
-        $this->assertSame($row->id, app(GroundFindings::class)->handle($content, app(RunDetectors::class)->latest($content))->id);
+        $this->assertSame($row->id, app(GroundFindings::class)->handle($content, app(RunDetectors::class)->latest($content, $offline))->id);
+    }
+
+    public function test_default_detection_and_grounding_ignore_contacts_and_codes_omitted_by_the_model(): void
+    {
+        $this->file('letter.txt', 'Mari Maasikas 49403136515 person@example.org');
+        $this->mock(AiProvider::class)->shouldReceive('getJsonWithUsage')->once()->andReturn([
+            'data' => ['subjects' => [['name' => 'Mari Maasikas']]], 'input_tokens' => 3, 'output_tokens' => 2, 'model' => 'fake',
+        ]);
+        $args = ['document' => $this->doc->id];
+        $this->artisan('pii:detect', $args)->assertSuccessful();
+        $this->assertSame(['llm'], DB::table('pii_detector_runs')->pluck('detector')->all());
+        $this->assertSame(['Mari Maasikas'], DB::table('pii_findings')->pluck('evidence')->all());
+
+        // Even when diagnostic results exist, default grounding must use just the model.
+        $this->artisan('pii:detect', $args + ['--detector' => 'personal-code,contacts'])->assertSuccessful();
+        $this->artisan('pii:ground', $args)->assertSuccessful();
+        $full = PiiExtraction::sole();
+        $this->assertTrue((bool)$full->full_run);
+        $this->assertFalse($full->hasPartialEvidence());
+        $this->assertSame(['llm'], array_keys($full->detector_ids));
+        $subject = $full->subjects()->sole();
+        $this->assertSame('Mari Maasikas', $subject->name);
+        $this->assertNull($subject->personal_code);
+        $this->assertSame([], $subject->identifiers);
+
+        $this->artisan('pii:ground', $args + ['--detector' => implode(',', RunDetectors::ALL)])->assertSuccessful();
+        $mixed = PiiExtraction::where('id', '!=', $full->id)->sole();
+        $this->assertSame(3, $mixed->subjects()->count());
+        $this->assertFalse((bool)$mixed->full_run);
+        $this->assertContains('limited_detectors', $mixed->review_reasons);
+        $this->assertSame($full->id, Assessor::latestUsableExtraction($this->doc)->id);
     }
 
     public function test_private_subsets_neither_block_full_work_nor_hide_an_existing_full_assessment(): void
@@ -357,11 +389,11 @@ class DetectionStagesTest extends TestCase
         $this->assertTrue($row->hasPartialEvidence());
         $this->assertSame(2, $row->subjects()->count());
         foreach ($row->subjects as $subject) {
-            $this->assertCount(2, $subject->provenance);
+            $this->assertSame([['run' => $row->detector_ids['llm'], 'chunk' => 0]], $subject->provenance);
         }
     }
 
-    public function test_billed_invalid_model_response_counts_towards_cap_and_offline_findings_survive(): void
+    public function test_billed_invalid_model_response_counts_towards_cap_without_offline_fallback(): void
     {
         $this->file('codes.txt', '49403136515');
         $this->mock(AiProvider::class)->shouldReceive('getJsonWithUsage')->once()
@@ -370,7 +402,8 @@ class DetectionStagesTest extends TestCase
         app(Extractor::class)->run($row);
         $this->assertSame(230, Extractor::tokensUsedToday());
         $this->assertDatabaseHas('pii_model_requests', ['status' => 'failed', 'input_tokens' => 200, 'output_tokens' => 30]);
-        $this->assertDatabaseHas('pii_findings', ['detector' => 'personal-code', 'evidence' => '49403136515']);
+        $this->assertSame(['llm'], DB::table('pii_detector_runs')->pluck('detector')->all());
+        $this->assertDatabaseCount('pii_findings', 0);
         $this->assertSame('pending', $row->refresh()->status);
     }
 

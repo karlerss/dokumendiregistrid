@@ -27,6 +27,7 @@ use App\Models\PiiExtraction;
 use App\Models\PiiRedaction;
 use App\Models\PiiSubject;
 use App\Models\ReviewItem;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -62,7 +63,7 @@ class PiiController extends Controller
         }
 
         $bandCounts = PiiAssessment::query()
-            ->whereIn('id', PiiAssessment::query()->selectRaw('max(id)')->groupBy('document_id'))
+            ->whereIn('id', $this->latestAssessmentIds())
             // Removed documents have nothing left to review.
             ->whereHas('document', fn($q) => $q->whereNull('removed_at'))
             // Only what still needs reviewing: the per-band figures count unreviewed assessments.
@@ -116,6 +117,15 @@ class PiiController extends Controller
         ]);
     }
 
+    // A diagnostic run or a result from a previous prompt must not replace the
+    // model assessment in the review list, totals, or filtered batch actions.
+    private function latestAssessmentIds(): Builder
+    {
+        return PiiAssessment::query()->selectRaw('max(id)')
+            ->whereHas('extraction', fn($q) => $q->currentVersion()->where('full_run', true)->whereNull('superseded_at'))
+            ->groupBy('document_id');
+    }
+
     /**
      * The list's filters: the latest assessment per document, narrowed by
      * the query (or form) parameters. Shared by the list and the
@@ -135,7 +145,7 @@ class PiiController extends Controller
         $redacted = $request->get('redacted'); // 1 | 0 | null
 
         // Latest assessment per document.
-        $latestIds = PiiAssessment::query()->selectRaw('max(id)')->groupBy('document_id');
+        $latestIds = $this->latestAssessmentIds();
 
         $base = PiiAssessment::query()
             ->whereIn('pii_assessments.id', $latestIds)

@@ -218,7 +218,8 @@ class PipelineCoverageTest extends TestCase
         $this->assertSame('worker', $row->requested_by);
         $this->assertTrue((bool)$row->full_run);
         $this->assertFalse($row->hasPartialEvidence());
-        $this->assertEqualsCanonicalizing(RunDetectors::ALL, array_keys($row->detector_ids));
+        $this->assertSame(RunDetectors::DEFAULTS, array_keys($row->detector_ids));
+        $this->assertSame(['llm'], DB::table('pii_detector_runs')->pluck('detector')->all());
         $this->assertSame(FileParseResult::max('id'), $row->parse_cursor);
         $this->assertTrue(DocumentContent::findOrFail($row->content_id)->complete);
         $this->assertSame('Mari Maasikas', $row->subjects()->sole()->name);

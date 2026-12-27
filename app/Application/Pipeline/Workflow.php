@@ -78,7 +78,7 @@ final class Workflow
             $status = fn($state) => DB::table('pipeline_runs')->where('id', $id)->update(['status' => $state, 'updated_at' => now()]);
             $status('running');
             $outputs = [];
-            $detectors = $options['detectors'] ?? null;
+            $detectors = $options['detectors'] ?? RunDetectors::DEFAULTS;
             $pending = null;
             $force = $options['force'] ?? false;
             $file = $options['file'] ?? null;
@@ -92,7 +92,7 @@ final class Workflow
                         'parse' => [ParseFile::VERSION, ParseFile::options()],
                         'content' => [BuildDocumentContent::VERSION],
                         'ocr' => [RunOcr::VERSION, RunOcr::options(), $options['pages'] ?? []],
-                        'detect', 'ground' => array_map([RunDetectors::class, 'configuration'], $detectors ?? RunDetectors::ALL),
+                        'detect', 'ground' => array_map([RunDetectors::class, 'configuration'], $detectors),
                         'assess','plan' => [Rules::VERSION],
                         default => [1],
                     };
@@ -121,7 +121,7 @@ final class Workflow
                                 }
                                 break;
                             case 'detect':
-                                $runs = app(RunDetectors::class)->handle($content, $detectors ?? ['personal-code','contacts'],
+                                $runs = app(RunDetectors::class)->handle($content, $detectors,
                                     $force, $pending);
                                 $outputs[$stage] = array_map(fn($run) => $run->id, $runs);
                                 break;

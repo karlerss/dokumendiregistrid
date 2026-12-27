@@ -343,6 +343,12 @@ Allow storage for private original versions, OCR, detections and candidates.
 
 ### Private analysis
 
+For a local installation without R2 credentials, set `APP_ENV=local` and
+`PII_LOCAL_PRIVATE_STORAGE=true` before staging any documents. The app and
+workers then share `storage/app/private/pipeline` for private files. Keep this
+directory outside the web root and back it up with the database. Switching
+storage does not migrate existing files. Public files still require R2.
+
 Use the reported document, revision, file and result IDs. These examples use
 document 123, file 456 and extraction 321. Page numbers start at one.
 

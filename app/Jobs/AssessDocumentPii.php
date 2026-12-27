@@ -11,12 +11,13 @@ use App\Models\Document;
 use App\Models\PiiExtraction;
 use App\Models\PipelineTask;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 
-class AssessDocumentPii implements ShouldQueue
+class AssessDocumentPii implements ShouldQueue, ShouldBeUnique
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
@@ -28,6 +29,17 @@ class AssessDocumentPii implements ShouldQueue
     public function __construct(public int $documentId, ?int $extractionId = null)
     {
         $this->extractionId = $extractionId;
+    }
+
+    public function uniqueId(): string
+    {
+        return $this->documentId.':'.($this->extractionId ?? 'latest');
+    }
+
+    // The scheduler also dispatches missing assessments. Allow recovery if the queued job is lost.
+    public function uniqueFor(): int
+    {
+        return max(1, (int)config('pii.requeue_after_minutes')) * 60;
     }
 
     public function handle(Assessor $assessor): void

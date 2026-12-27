@@ -16,6 +16,7 @@ use App\Models\Document;
 use App\Models\File;
 use App\Models\Organisation;
 use App\Models\PiiExtraction;
+use Illuminate\Bus\UniqueLock;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
@@ -77,12 +78,33 @@ class DetectionStagesTest extends TestCase
         Queue::assertPushed(AssessDocumentPii::class, 2);
         foreach (Queue::pushed(AssessDocumentPii::class) as $job) {
             $job->handle(app(Assessor::class));
+            app(UniqueLock::class)->release($job);
         }
         $this->assertEqualsCanonicalizing([1, 2], $this->doc->piiAssessments()->pluck('extraction_id')->all());
         $this->assertSame(2, DB::table('pipeline_steps')->where('stage', 'assess')->where('status', 'done')->count());
         Queue::fake();
         $this->artisan('pii:enqueue')->assertSuccessful();
         Queue::assertNotPushed(AssessDocumentPii::class);
+    }
+
+    public function test_scheduler_does_not_duplicate_a_waiting_assessment_and_recovers_a_lost_job(): void
+    {
+        config(['queue.default' => 'database', 'pii.requeue_after_minutes' => 3]);
+        $row = Extractor::request($this->doc, 'worker');
+        $row->update(['status' => 'done']);
+        AssessDocumentPii::dispatch($this->doc->id, $row->id);
+
+        $this->travel(1)->minute();
+        $this->artisan('pii:enqueue')->assertSuccessful();
+        $this->assertDatabaseCount('jobs', 1);
+
+        Queue::pop()->delete();
+        $this->travel(3)->minutes();
+        $this->artisan('pii:enqueue')->assertSuccessful();
+        $this->assertDatabaseCount('jobs', 1);
+        Queue::pop()->fire();
+        $this->assertDatabaseHas('pii_assessments', ['extraction_id' => $row->id]);
+        $this->assertDatabaseCount('jobs', 0);
     }
 
     public function test_failed_chunk_can_be_retried_without_repeating_the_first_request_or_recreating_subjects(): void
@@ -229,7 +251,9 @@ class DetectionStagesTest extends TestCase
         $row->subjects()->sole()->update(['context_override' => Contexts::PUBLIC_OFFICIAL_WORK_MATTER, 'overridden_at' => now()]);
         $this->assertNull(Assessor::currentAssessment($this->doc));
         $this->artisan('pii:enqueue')->assertSuccessful();
-        Queue::pushed(AssessDocumentPii::class)->sole()->handle(app(Assessor::class));
+        $job = Queue::pushed(AssessDocumentPii::class)->sole();
+        $job->handle(app(Assessor::class));
+        app(UniqueLock::class)->release($job);
         $this->assertNotSame($assessment->id, Assessor::currentAssessment($this->doc)->id);
         $this->artisan('pii:enqueue')->assertSuccessful();
         Queue::assertPushed(AssessDocumentPii::class, 1);

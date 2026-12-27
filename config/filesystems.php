@@ -67,7 +67,13 @@ return [
         ],
         // Originals withheld by PII redaction. No public domain is attached to
         // this bucket; nothing in it is ever served to visitors.
-        'r2_private' => [
+        'r2_private' => env('APP_ENV') === 'local' && env('PII_LOCAL_PRIVATE_STORAGE', false) === true ? [
+            'driver' => 'local',
+            'root' => storage_path('app/private/pipeline'),
+            'visibility' => 'private',
+            'directory_visibility' => 'private',
+            'throw' => true,
+        ] : [
             'driver' => 's3',
             'endpoint' => env('R2_ENDPOINT'),
             'key' => env('R2_KEY'),

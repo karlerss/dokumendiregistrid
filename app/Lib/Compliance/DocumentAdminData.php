@@ -2,6 +2,7 @@
 
 namespace App\Lib\Compliance;
 
+use App\Application\Documents\ReviewOriginals;
 use App\Application\Documents\Revisions;
 use App\Application\Redaction\BuildRedactionPlan;
 use App\Lib\Pii\Assessor;
@@ -48,6 +49,7 @@ class DocumentAdminData
         }
 
         return [
+            'originals' => app(ReviewOriginals::class)->files($document),
             'item' => ReviewItem::where('document_id', $document->id)->latest('id')->first(),
             'takedowns' => TakedownRequest::where('document_id', $document->id)->latest('id')->get(),
             'changes' => DocumentStatusChange::where('document_id', $document->id)->orderByDesc('occurred_at')->limit(15)->get(),

@@ -349,6 +349,20 @@ workers then share `storage/app/private/pipeline` for private files. Keep this
 directory outside the web root and back it up with the database. Switching
 storage does not migrate existing files. Public files still require R2.
 
+On the isolated development site, `DOCS_DEV_REVIEW_ORIGINALS=true` lets
+signed-in reviewers with `view-compliance` open the current unpublished
+revision's originals on the document page. This setting defaults to false
+and requires the local environment and a local private disk. Keep the
+originals outside the public web root. If the site uses a separate database
+copy, mirror the matching `originals/` files into its private disk as
+read-only files. Build the viewer with `npm run build`.
+
+The **Originaalfailid** section previews PDFs and UTF-8 text locally in the
+browser. Reviewers can download the original bytes. Each request checks
+the current revision and the stored SHA-256 hash. Access ends when the
+revision changes, publication starts or the document is removed. Reviewing
+a file leaves the document's visibility unchanged.
+
 Scheduled jobs, admin requests, `pii:detect` and the `detect` stage of
 `pipeline:run` default to the model alone (`--detector=llm`). **Detection
 sends document content to the configured provider.** Run it only on

@@ -40,6 +40,9 @@ return [
     'python' => env('PII_PYTHON', 'python3'),
     'soffice' => env('PII_SOFFICE', 'soffice'),
 
+    // Opt in only on the isolated local review site with private local storage.
+    'review_originals' => env('DOCS_DEV_REVIEW_ORIGINALS', false),
+
     // Disk names.
     'public_disk' => 'r2',
     'private_disk' => 'r2_private',

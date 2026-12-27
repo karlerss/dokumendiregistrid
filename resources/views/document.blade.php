@@ -35,6 +35,9 @@
 
             <div class="grid grid-cols-2 gap-4">
                 <div class="md:col-span-1 col-span-2">
+                    @if(!empty($admin['originals']))
+                        @include('admin.review-originals', ['originals' => $admin['originals']])
+                    @endif
                     <x-bladewind.table compact="true" divider="thin" hover_effect="false">
                         <tr>
                             <td class="text-right">Dokumendiregister</td>

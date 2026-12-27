@@ -8,6 +8,7 @@ use App\Lib\Pii\PromptBuilder;
 use App\Lib\Pii\Schema;
 use App\Models\DocumentContent;
 use App\Models\PiiDetectorRun;
+use App\Models\PiiExtraction;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
@@ -38,13 +39,13 @@ final class RunDetectors
     }
 
     /** @return list<PiiDetectorRun> */
-    public function handle(DocumentContent $content, array $detectors = self::ALL, bool $force = false, string $actor = 'admin'): array
+    public function handle(DocumentContent $content, array $detectors = self::ALL, bool $force = false, ?PiiExtraction $pending = null): array
     {
         $runs = [];
         foreach (array_unique($detectors) as $name) {
             $config = self::configuration($name);
             $key = "pii:detect:$content->id:$name:$config";
-            $runs[] = Cache::lock($key, 3900)->block(5, function () use ($content, $name, $config, $actor, $force) {
+            $runs[] = Cache::lock($key, 3900)->block(5, function () use ($content, $name, $config, $pending, $force) {
                 $inputs = ['content_id' => $content->id, 'detector' => $name, 'configuration' => $config];
                 $run = $force ? null : PiiDetectorRun::where($inputs)->latest('id')->first();
                 if ($run?->status === 'done') {
@@ -54,7 +55,7 @@ final class RunDetectors
                 $run->status = 'running';
                 $run->save();
                 try {
-                    $results = app(self::ACTIONS[$name])->handle($content, $run, $actor);
+                    $results = app(self::ACTIONS[$name])->handle($content, $run, $pending);
                     DB::transaction(function () use ($content, $run, $results) {
                         $this->recordFindings($content, $run, $results);
                         $run->status = 'done';

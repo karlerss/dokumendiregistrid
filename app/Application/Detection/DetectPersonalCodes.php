@@ -6,12 +6,13 @@ use App\Domain\Detection\Detector;
 use App\Lib\Pii\PersonalCode;
 use App\Models\DocumentContent;
 use App\Models\PiiDetectorRun;
+use App\Models\PiiExtraction;
 
 final class DetectPersonalCodes implements Detector
 {
     public const VERSION = 1;
 
-    public function handle(DocumentContent $content, PiiDetectorRun $run, string $actor): array
+    public function handle(DocumentContent $content, PiiDetectorRun $run, ?PiiExtraction $pending): array
     {
         $subjects = [];
         foreach ($content->surfaces as $text) {

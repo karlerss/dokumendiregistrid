@@ -19,14 +19,12 @@ return [
         : env('OPENAI_MODEL', 'gpt-5.4')),
 
     // Character budget per user prompt, including metadata and headings.
-    'max_input_chars' => (int)env('PII_MAX_INPUT_CHARS', 250000),
+    'max_input_chars' => (int)env('PII_MAX_INPUT_CHARS', $driver === 'codex' ? 40000 : 250000),
 
-    // A single file larger than this is truncated (its tail is dropped) and
-    // the extraction is marked too_large.
-    'max_file_chars' => (int)env('PII_MAX_FILE_CHARS', 400000),
+    // Zero splits the whole file. An explicit positive cutoff requires review.
+    'max_file_chars' => (int)env('PII_MAX_FILE_CHARS', 0),
 
-    // Tokens (input + output) the automatic selection may spend per UTC day.
-    // Admin-requested extractions are not counted against it. ~100 documents.
+    // Pause before a new worker call once reported UTC-day usage reaches this threshold.
     'daily_token_cap' => (int)env('PII_DAILY_TOKEN_CAP', 2000000),
 
     // Optionally include all visible public imports starting at this document ID.

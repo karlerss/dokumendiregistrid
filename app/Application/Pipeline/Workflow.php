@@ -122,7 +122,7 @@ final class Workflow
                                 break;
                             case 'detect':
                                 $runs = app(RunDetectors::class)->handle($content, $detectors ?? ['personal-code','contacts'],
-                                    $force, $pending?->origin() ?? PiiExtraction::REQUESTED_BY_ADMIN);
+                                    $force, $pending);
                                 $outputs[$stage] = array_map(fn($run) => $run->id, $runs);
                                 break;
                             case 'ground':

@@ -399,7 +399,7 @@ CODEX_TIMEOUT=300
 Use an absolute executable path if the service has a limited `PATH`.
 Choose a model available to the CLI login. An explicit `PII_MODEL` takes
 precedence over the driver model. The timeout is in seconds per call.
-Allow enough time for multiple chunks within the 900-second extraction job.
+Leave room for setup and grounding within the 900-second extraction job.
 The admin summary request is synchronous.
 
 Each call runs `codex exec` in a private temporary directory with an
@@ -486,8 +486,25 @@ collection. This sends content to the configured model and can create a
 large backlog. Leave it at 0 to keep the default scope. `PII_ENQUEUE_BATCH`
 limits discovery to five documents per minute by default.
 
-**Model usage.** The worker checks `PII_DAILY_TOKEN_CAP` before each uncached
-model request. Set it to 0 to pause routine model calls. The last response
+**Large documents.** PII detection splits text into prompts of at most
+`PII_MAX_INPUT_CHARS` Unicode characters including headings. Defaults are
+40,000 for Codex and 250,000 for the OpenAI API. Pieces of the same text
+overlap by up to 128 characters to preserve names across boundaries.
+Set `PII_MAX_FILE_CHARS=0` to process entire files. Older installations
+may still specify 400,000. A positive value cuts off body and page text
+at that many characters per file and marks incomplete results `too_large`.
+
+Each queued Codex job makes at most one new model call. The scheduler
+resumes pending chunks on subsequent ticks. Completed responses retain
+source offsets and remain reusable for the same content and configuration.
+Only after all chunks finish does the pipeline merge findings, ground
+them against the original text and assess the document. Manual
+`pii:detect` and `pipeline:run` commands process all chunks in one invocation.
+
+**Model usage.** `PII_DAILY_TOKEN_CAP` is a daily threshold shared by all
+routine documents. It defaults to 2,000,000 input and output tokens.
+The worker checks usage before each uncached model request. Set the
+threshold to 0 to pause routine model calls. The last response
 can take usage above the threshold because the provider reports tokens after
 the call. Deferred jobs resume when budget is available, normally after
 00:00 UTC. Completed chunks are reused. Admin and confirmed takedown

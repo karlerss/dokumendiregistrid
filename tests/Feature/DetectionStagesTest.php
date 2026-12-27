@@ -13,6 +13,7 @@ use App\Lib\Pii\Contexts;
 use App\Lib\Pii\Extractor;
 use App\Lib\Pii\PromptBuilder;
 use App\Models\Document;
+use App\Models\DocumentContent;
 use App\Models\File;
 use App\Models\Organisation;
 use App\Models\PiiExtraction;
@@ -57,14 +58,51 @@ class DetectionStagesTest extends TestCase
 
     public function test_large_single_file_is_split_within_the_total_budget_with_offsets(): void
     {
-        $file = $this->file('file.txt', str_repeat('ä', 350000));
-        config(['pii.max_input_chars' => 250000]);
+        $text = str_repeat('ä🌿', 210000).'Lõpp';
+        $file = $this->file('file.txt', $text);
+        config(['pii.max_input_chars' => 40000]);
         $builder = new PromptBuilder($this->doc);
-        $this->assertLessThanOrEqual(250000, max(array_map('mb_strlen', $builder->chunks())));
+        $chunks = $builder->chunks();
+        $this->assertLessThanOrEqual(40000, max(array_map('mb_strlen', $chunks)));
         $this->assertFalse($builder->wasTruncated());
-        $ranges = collect($builder->ranges())->flatten(1)->where('source', "body:$file->id")->values();
-        $this->assertSame(0, $ranges->first()['offset']);
-        $this->assertSame(350000, $ranges->last()['offset'] + $ranges->last()['length']);
+        $end = 0;
+        foreach ($builder->ranges() as $index => $ranges) {
+            foreach ($ranges as $range) {
+                if ($range['source'] !== "body:$file->id") {
+                    continue;
+                }
+                $offset = $range['offset'];
+                $this->assertLessThanOrEqual($end, $offset);
+                $this->assertGreaterThan($end, $offset + $range['length']);
+                $this->assertStringContainsString(mb_substr($text, $offset, $range['length']), $chunks[$index]);
+                $end = $offset + $range['length'];
+            }
+        }
+        $this->assertSame(mb_strlen($text), $end);
+        $this->assertStringContainsString('Lõpp', end($chunks));
+    }
+
+    public function test_overlap_preserves_a_split_name_and_does_not_consume_the_next_staged_page_budget(): void
+    {
+        $pages = ['page:-17:1' => str_repeat('õ', 100).' Mari Maasikas', 'page:-17:2' => 'Teine leht'];
+        config(['pii.max_input_chars' => 128, 'pii.max_file_chars' => mb_strlen(implode('', $pages))]);
+        $builder = new PromptBuilder(new DocumentContent(['surfaces' => $pages, 'coverage' => []]));
+        $chunks = $builder->chunks();
+        $this->assertStringContainsString('Mari', $chunks[0]);
+        $this->assertStringNotContainsString('Maasikas', $chunks[0]);
+        $this->assertStringContainsString('Mari Maasikas', $chunks[1]);
+        $this->assertLessThan($builder->ranges()[0][0]['length'], $builder->ranges()[1][0]['offset']);
+        $this->assertSame(['source' => 'page:-17:2', 'offset' => 0, 'length' => 10], $builder->ranges()[1][1]);
+        $this->assertStringContainsString('Teine leht', $chunks[1]);
+        $this->assertFalse($builder->wasTruncated());
+    }
+
+    public function test_one_character_chunks_advance_even_when_the_heading_cannot_fit(): void
+    {
+        config(['pii.max_input_chars' => 1]);
+        $builder = new PromptBuilder(new DocumentContent(['surfaces' => ['body:-1' => 'Õ🌿ü'], 'coverage' => []]));
+        $this->assertSame(['Õ', '🌿', 'ü'], $builder->chunks());
+        $this->assertSame([0, 1, 2], collect($builder->ranges())->flatten(1)->pluck('offset')->all());
     }
 
     public function test_scheduler_assesses_both_selected_extractions_and_never_queues_them_again(): void

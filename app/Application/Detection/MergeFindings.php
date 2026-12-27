@@ -73,8 +73,15 @@ final class MergeFindings
                 foreach ($result['legal_entities'] ?? [] as $entity) {
                     $entities[mb_strtolower($entity['name'] ?? '')] = $entity;
                 }
-                $document += $result['document'] ?? [];
-                $flags = array_merge($flags, $result['document']['flags'] ?? []);
+                $part = $result['document'] ?? [];
+                $document += $part;
+                // A restriction stamp may only be present near the end of the document.
+                foreach (['restriction_stamp_holder', 'restriction_stamp_basis'] as $field) {
+                    if (empty($document[$field]) && !empty($part[$field])) {
+                        $document[$field] = $part[$field];
+                    }
+                }
+                $flags = array_merge($flags, $part['flags'] ?? []);
             }
         }
         $document['flags'] = array_values(array_unique($flags));

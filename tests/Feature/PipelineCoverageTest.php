@@ -8,6 +8,8 @@ use App\Jobs\ExtractDocumentPii;
 use App\Lib\LLM\AiProvider;
 use App\Lib\Pii\Assessor;
 use App\Lib\Pii\Extractor;
+use App\Lib\Pii\Flags;
+use App\Lib\Pii\PromptBuilder;
 use App\Models\Document;
 use App\Models\DocumentContent;
 use App\Models\DocumentRemoteState;
@@ -78,6 +80,71 @@ class PipelineCoverageTest extends TestCase
     {
         $this->artisan('pii:enqueue')->assertSuccessful();
         $this->artisan('pipeline:coordinate')->assertSuccessful();
+    }
+
+    public function test_codex_worker_resumes_one_chunk_per_tick_and_assesses_the_whole_file_once(): void
+    {
+        config(['pii.driver' => 'codex', 'pii.max_input_chars' => 40000, 'pii.daily_token_cap' => 10]);
+        $text = str_repeat('Tere õhtust! ', 32000).'Mari Maasikas';
+        $file = $this->file('large.txt', $text);
+        $chunks = (new PromptBuilder($this->document->fresh()))->chunks();
+        $this->assertGreaterThan(PiiExtraction::MAX_ATTEMPTS, count($chunks));
+        $sent = [];
+        $this->mock(AiProvider::class)->shouldReceive('getJsonWithUsage')->times(count($chunks))
+            ->andReturnUsing(function ($system, $prompt) use (&$sent) {
+                $sent[] = $prompt;
+                $last = str_contains($prompt, 'Mari Maasikas');
+                return [
+                    'data' => [
+                        'subjects' => $last ? [['name' => 'Mari Maasikas']] : [],
+                        'document' => ['restriction_stamp_basis' => $last ? 'test-basis' : null],
+                    ],
+                    'input_tokens' => 4, 'output_tokens' => 1, 'model' => 'fake',
+                ];
+            });
+
+        foreach ($chunks as $i => $chunk) {
+            if ($i === 2) {
+                $this->tick();
+                $this->assertCount(2, $sent);
+                $this->travel(1)->day();
+                config(['pii.daily_token_cap' => 10000]);
+            }
+            $this->tick();
+            $this->assertCount($i + 1, $sent);
+            $row = PiiExtraction::sole();
+            if ($i < count($chunks) - 1) {
+                $this->assertSame('pending', $row->status);
+                $this->assertSame(0, $row->attempts);
+                $this->assertNull($row->queued_at);
+                $this->assertDatabaseCount('pii_assessments', 0);
+            }
+        }
+        $this->tick();
+        $this->assertSame($chunks, $sent);
+        $this->assertSame('done', $row->status);
+        $this->assertSame(count($chunks), $row->chunks);
+        $this->assertSame('Mari Maasikas', $row->subjects()->sole()->name);
+        $this->assertContains(Flags::RESTRICTION_STAMP_PRESENT, $row->flags);
+        $this->assertSame('test-basis', $row->raw_response['restriction_stamp_basis']);
+        $this->assertDatabaseHas('pii_findings', [
+            'file_id' => $file->id, 'offset' => mb_strlen($text) - mb_strlen('Mari Maasikas'), 'evidence' => 'Mari Maasikas',
+        ]);
+        $this->assertDatabaseCount('pii_assessments', 1);
+        $this->assertDatabaseCount('pii_model_requests', count($chunks));
+    }
+
+    public function test_manual_codex_detection_finishes_all_chunks_in_one_command(): void
+    {
+        config(['pii.driver' => 'codex', 'pii.max_input_chars' => 330, 'pii.daily_token_cap' => 0]);
+        $this->file('large.txt', str_repeat('Tere ', 300));
+        $count = count((new PromptBuilder($this->document->fresh()))->chunks());
+        $this->assertGreaterThan(1, $count);
+        $this->mock(AiProvider::class)->shouldReceive('getJsonWithUsage')->times($count)
+            ->andReturn(['data' => ['subjects' => []], 'input_tokens' => 4, 'output_tokens' => 1, 'model' => 'fake']);
+        $this->artisan('pii:detect', ['document' => $this->document->id, '--detector' => 'llm'])->assertSuccessful();
+        $this->assertDatabaseCount('pii_model_requests', $count);
+        $this->assertSame(0, Extractor::tokensUsedToday());
     }
 
     public function test_direct_takedown_extraction_with_a_readable_heading_still_gets_page_inspection(): void

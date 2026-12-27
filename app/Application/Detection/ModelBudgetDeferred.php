@@ -2,7 +2,7 @@
 
 namespace App\Application\Detection;
 
-/** The next worker request must wait for another request to finish or a new UTC day. */
+/** Resume after contention, the per-job call limit, or the UTC daily threshold. */
 final class ModelBudgetDeferred extends \RuntimeException
 {
 }

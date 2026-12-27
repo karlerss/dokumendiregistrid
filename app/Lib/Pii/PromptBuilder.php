@@ -46,12 +46,15 @@ class PromptBuilder
             throw new \InvalidArgumentException('PII_MAX_INPUT_CHARS must be positive.');
         }
         $maxFile = (int)config('pii.max_file_chars');
+        if ($maxFile < 0) {
+            throw new \InvalidArgumentException('PII_MAX_FILE_CHARS cannot be negative.');
+        }
         $remaining = [];
         $chunk = '';
         $index = 0;
         foreach ($this->surfaces as $key => $text) {
             $length = mb_strlen($text);
-            if (preg_match('/^(?:body|page):(-?\d+)/', $key, $matches)) {
+            if ($maxFile > 0 && preg_match('/^(?:body|page):(-?\d+)/', $key, $matches)) {
                 $id = $matches[1];
                 $remaining[$id] ??= $maxFile;
                 if ($length > $remaining[$id]) {
@@ -94,6 +97,9 @@ class PromptBuilder
                 $this->ranges[$index][] = ['source' => $key, 'offset' => $offset, 'length' => $size];
                 $offset += $size;
                 if ($offset < $length) {
+                    // Keep a name or identifier spanning this boundary visible to the next call.
+                    // Always advance, even with a tiny remaining prompt budget.
+                    $offset -= min(128, intdiv($size, 4));
                     $this->chunks[$index++] = $chunk;
                     $chunk = '';
                 }

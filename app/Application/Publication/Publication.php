@@ -147,11 +147,11 @@ final class Publication
         return $candidate->public_location;
     }
 
-    public static function originalText(DocumentRevision $revision): array
+    public static function originalText(DocumentRevision $revision, ?int $contentId): array
     {
         $text = ['document' => Arr::only($revision->metadata, ['title','to','responsible','ai_title','ai_summary',
             'type','reference','series','function','method','dossier']), 'files' => [], 'signatures' => []];
-        foreach ($revision->files as $id => $file) {
+        foreach (Revisions::textFiles($revision, $contentId) as $id => $file) {
             $text['files'][$id] = Arr::only($file, ['name','contents','html']);
             foreach ($file['signatures'] as $sid => $signature) {
                 $text['signatures'][$sid] = Arr::only($signature, ['name','pno']);

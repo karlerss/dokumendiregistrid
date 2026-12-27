@@ -6,6 +6,7 @@ use App\Lib\CdnPurge;
 use App\Models\ComplianceAction;
 use App\Models\Document;
 use App\Models\File;
+use App\Support\PortalAccess;
 use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\DB;
@@ -37,7 +38,8 @@ class ExposureChecker
                 'document_id' => $document->id,
                 'page' => ['url' => $this->siteUrl("/dokumendid/{$document->id}")],
                 'objects' => $objects,
-                'listed_in_search_api_sitemap' => (bool)$document->visible,
+                'listed_in_search_api_sitemap' => $document->visible
+                    && (!File::usesLocalPublication() || app(PortalAccess::class)->isOpen()),
             ];
         }
 
@@ -78,7 +80,7 @@ class ExposureChecker
                 'file_id' => $fileId, 'key' => $key, 'url' => $this->objectUrl($key),
                 'expected_public' => false, 'outstanding_operations' => [],
             ];
-            if ($live && $document->visible && !$document->isRemoved()) {
+            if ($live && $document->visible && !$document->isRemoved() && !File::usesLocalPublication()) {
                 $objects[$key]['expected_public'] = true;
             }
         };
@@ -149,6 +151,15 @@ class ExposureChecker
 
     public function objectUrl(string $key): string
     {
+        if (File::usesLocalPublication()) {
+            // Probe the same protected link as the viewer for a current file.
+            // For retired keys, check that direct storage access stays closed.
+            $file = File::where(fn($q) => $q->where('original_withheld', false)->where('location', $key))
+                ->orWhere(fn($q) => $q->where('original_withheld', true)->where('redacted_location', $key))->first();
+            if ($file) {
+                return $file->url;
+            }
+        }
         return CdnPurge::url($key);
     }
 

@@ -24,7 +24,7 @@ final class ParseFile
     {
         return [
             'docling' => hash('sha256', (string)config('services.docling.url')),
-            'python' => config('pii.python'), 'soffice' => config('pii.soffice'),
+            'python' => config('pii.python_identity') ?? config('pii.python'), 'soffice' => config('pii.soffice'),
         ];
     }
 

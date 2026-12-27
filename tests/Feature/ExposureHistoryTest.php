@@ -8,6 +8,7 @@ use App\Lib\Compliance\ExposureChecker;
 use App\Models\Document;
 use App\Models\File;
 use App\Models\Organisation;
+use App\Support\PortalAccess;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -45,6 +46,27 @@ class ExposureHistoryTest extends TestCase
             'document_id' => $this->doc->id, 'operation' => $op, 'location' => $key,
             'operation_key' => hash('sha256', "$op:$key"), 'status' => $state,
         ]);
+    }
+
+    public function test_private_local_publications_probe_reviewer_links_and_need_no_edge_purge(): void
+    {
+        $this->app['env'] = 'local';
+        app(PortalAccess::class)->setOpen(false);
+        config([
+            'pii.local_publication' => true, 'filesystems.disks.r2.driver' => 'local',
+            'filesystems.disks.r2.url' => 'https://portal.test/storage',
+            'services.cloudflare.zone_id' => 'zone', 'services.cloudflare.api_token' => 'token',
+        ]);
+        Http::fake(['*' => Http::response('', 451)]);
+        $result = app(CdnPurge::class)->keys([$this->file->location]);
+        $this->assertSame(['purged' => [], 'failed' => [], 'skipped' => false], $result);
+        Http::assertNothingSent();
+
+        $report = app(ExposureChecker::class)->document($this->doc);
+        $this->assertFalse($report['exposed']);
+        $this->assertFalse($report['follow_up']);
+        Http::assertSent(fn($request) => $request->url() === $this->file->url);
+        Http::assertSent(fn($request) => $request->url() === 'https://portal.test/storage/old/Private%20Name.pdf');
     }
 
     public function test_withheld_key_still_served_from_cache_needs_follow_up(): void

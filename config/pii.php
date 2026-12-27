@@ -38,10 +38,13 @@ return [
 
     // Python interpreter and PDF redaction script.
     'python' => env('PII_PYTHON', 'python3'),
+    // Keep saved parser evidence valid when moving an identical Python environment.
+    'python_identity' => env('PII_PYTHON_IDENTITY'),
     'soffice' => env('PII_SOFFICE', 'soffice'),
 
     // Opt in only on the isolated local review site with private local storage.
     'review_originals' => env('DOCS_DEV_REVIEW_ORIGINALS', false),
+    'local_publication' => env('DOCS_DEV_LOCAL_PUBLICATION', false),
 
     // Disk names.
     'public_disk' => 'r2',

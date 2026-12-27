@@ -2,6 +2,7 @@
 
 namespace App\Application\Redaction;
 
+use App\Application\Documents\Revisions;
 use App\Domain\Redaction\SurfaceMatcher;
 use App\Lib\Pii\Grounding;
 use App\Models\PiiRedaction;
@@ -23,7 +24,7 @@ final class RedactText
                 $text['document'][$field] = str_starts_with($field, 'ai_') && !empty($plan['clear_ai_summary'])
                     ? null : $replace($revision->metadata[$field] ?? null);
             }
-            foreach ($revision->files as $id => $file) {
+            foreach (Revisions::textFiles($revision, $plan['content_id']) as $id => $file) {
                 $contents = $replace($file['contents']);
                 $html = $replace($file['html']);
                 // Test block boundaries and joined inline elements separately.

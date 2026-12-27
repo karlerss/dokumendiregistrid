@@ -347,15 +347,26 @@ For a local installation without R2 credentials, set `APP_ENV=local` and
 `PII_LOCAL_PRIVATE_STORAGE=true` before staging any documents. The app and
 workers then share `storage/app/private/pipeline` for private files. Keep this
 directory outside the web root and back it up with the database. Switching
-storage does not migrate existing files. Public files still require R2.
+storage does not migrate existing files.
 
 On the isolated development site, `DOCS_DEV_REVIEW_ORIGINALS=true` lets
 signed-in reviewers with `view-compliance` open the current unpublished
 revision's originals on the document page. This setting defaults to false
 and requires the local environment and a local private disk. Keep the
-originals outside the public web root. If the site uses a separate database
-copy, mirror the matching `originals/` files into its private disk as
-read-only files.
+originals outside the public web root.
+
+To test review decisions end to end without R2, also set
+`DOCS_DEV_LOCAL_PUBLICATION=true` on both the app and worker in the local
+environment. Point both at the same database, database queue, cache with the
+same prefix, and writable storage. Run them under an unprivileged account.
+Use `manage-portal` for decisions and keep guest access closed. Approval,
+redaction and restore write to `storage/app/private/published`. Only signed-in
+reviewers can open current files. Keep this directory outside the web root.
+The default publication disk remains R2.
+
+If relocating an identical Python environment, set `PII_PYTHON_IDENTITY` to
+the previous interpreter path on both services to preserve the parser
+fingerprint. Leave it unset when changing the actual parser dependencies.
 
 The regular **Failid** viewer shows the original PDF in the browser's
 PDF viewer and the extracted text under **Tekst**. Reviewers can download

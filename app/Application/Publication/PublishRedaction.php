@@ -12,6 +12,7 @@ use App\Domain\Redaction\SurfaceMatcher;
 use App\Lib\Compliance\DecisionException;
 use App\Lib\Pii\RedactionPlanner as Plan;
 use App\Models\ComplianceAction;
+use App\Models\DocumentContent;
 use App\Models\DocumentDecision;
 use App\Models\DocumentRevision;
 use App\Models\PiiRedaction;
@@ -55,7 +56,7 @@ final class PublishRedaction
                     if ($previous && $previous->id !== $row->id) {
                         $this->supersede($previous, $decision);
                     }
-                    $row->before = Publication::originalText($row->revision);
+                    $row->before = Publication::originalText($row->revision, $row->plan['content_id']);
                     $row->text_status = PiiRedaction::STATUS_APPLIED;
                     $row->files_status = match (true) {
                         !$todo => PiiRedaction::STATUS_SKIPPED,
@@ -84,7 +85,7 @@ final class PublishRedaction
         });
     }
 
-    public function verifyKeep(DocumentRevision $revision): void
+    public function verifyKeep(DocumentRevision $revision): DocumentContent
     {
         if ($revision->needs_review || !$revision->staged) {
             throw new DecisionException('A trusted staged revision is required.');
@@ -104,6 +105,7 @@ final class PublishRedaction
             fn($value) => SurfaceMatcher::contains($value, $active->plan['replacements']))) {
             throw new DecisionException('The replacement still requires verification or redaction.');
         }
+        return $content;
     }
 
     public function keep(DocumentDecision $decision): void
@@ -118,9 +120,9 @@ final class PublishRedaction
             if ($decision->outcome === 'published') {
                 return;
             }
-            $this->verifyKeep($revision);
+            $content = $this->verifyKeep($revision);
             $previous = $revision->document->activePiiRedaction();
-            $this->publication->project($revision, 'keep:'.$decision->id, Publication::originalText($revision), [], null,
+            $this->publication->project($revision, 'keep:'.$decision->id, Publication::originalText($revision, $content->id), [], null,
                 function () use ($previous, $decision) {
                     if ($previous) {
                         $this->supersede($previous, $decision);

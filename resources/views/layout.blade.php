@@ -11,7 +11,7 @@
     @vite('resources/css/app.css')
     <title>@yield('title')</title>
     <meta name="description" content="@yield('description')">
-    @if(auth()->user()?->can('access-portal') && !app(\App\Support\PortalAccess::class)->isOpen())
+    @if(!\App\Models\File::usesLocalPublication() && auth()->user()?->can('access-portal') && !app(\App\Support\PortalAccess::class)->isOpen())
         <script>
             // Keep both session cookies host-only. Previews wait for the file host
             // to set its own HttpOnly cookie before loading any protected bytes.

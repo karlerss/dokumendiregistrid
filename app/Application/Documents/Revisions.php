@@ -4,6 +4,7 @@ namespace App\Application\Documents;
 
 use App\Lib\Compliance\DecisionException;
 use App\Models\Document;
+use App\Models\DocumentContent;
 use App\Models\DocumentDecision;
 use App\Models\DocumentRevision;
 use App\Models\File;
@@ -162,6 +163,35 @@ final class Revisions
     public static function digest(mixed $value): string
     {
         return hash('sha256', json_encode($value, JSON_THROW_ON_ERROR));
+    }
+
+    /** Page-only staged PDFs have no aggregate text. Use only the inventory pinned by the decision. */
+    public static function textFiles(DocumentRevision $revision, ?int $contentId): array
+    {
+        $files = $revision->files;
+        if (!$revision->staged || !$contentId) {
+            return $files;
+        }
+
+        $content = DocumentContent::where('revision_id', $revision->id)->findOrFail($contentId);
+        $coverage = $content->coverage;
+        $surfaces = $content->surfaces;
+        $pages = [];
+        foreach ($content->sources as $key => ['file_id' => $id, 'page' => $page]) {
+            if ($id < 0 && $page !== null && $key === "page:$id:$page" && ($coverage[$key] ?? null) === 'ok') {
+                $pages[$id][$page] = $surfaces[$key];
+            }
+        }
+        foreach ($pages as $id => $values) {
+            $file = $files[$id] ?? null;
+            if ($file && empty($file['detached']) && $file['contents'] === null && $file['html'] === null
+                && strtolower(pathinfo($file['name'], PATHINFO_EXTENSION)) === 'pdf'
+                && ($coverage["body:$id"] ?? null) === 'ok' && !isset($coverage["native:$id"])) {
+                ksort($values, SORT_NUMERIC);
+                $files[$id]['contents'] = implode("\n\n", $values);
+            }
+        }
+        return $files;
     }
 
     /** Resolve immutable content independently of where an original lives now. */

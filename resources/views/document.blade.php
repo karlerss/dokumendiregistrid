@@ -12,7 +12,8 @@
 @section('content')
     @php($reviewingOriginals = isset($admin['originals']))
     @php($viewerFiles = $admin['originals'] ?? $document->files)
-    @php($privateFiles = !$reviewingOriginals && auth()->user()?->can('access-portal') && !app(\App\Support\PortalAccess::class)->isOpen())
+    @php($localFiles = $reviewingOriginals || \App\Models\File::usesLocalPublication())
+    @php($privateFiles = !$localFiles && auth()->user()?->can('access-portal') && !app(\App\Support\PortalAccess::class)->isOpen())
     <div class="px-4">
         <div class="container mx-auto bg-white mb-8">
             <h1 class="text-3xl mb-4 font-bold">{{ $document->title }}</h1>
@@ -355,9 +356,10 @@
                                                 id="switch-text-{{$file->id}}"
                                             >Tekst
                                             </button>
-                                            @if($reviewingOriginals)
+                                            @if($localFiles && $fileUrl)
                                                 <a href="{{ $fileUrl }}?download=1" class="underline" download>Laadi alla</a>
-                                            @elseif(auth()->user()?->can('manage-portal'))
+                                            @endif
+                                            @if(!$reviewingOriginals && auth()->user()?->can('manage-portal'))
                                                 <form action="{{route('file.replace', $file)}}" method="post"
                                                       enctype="multipart/form-data" style="display: inline;">
                                                     @csrf
@@ -395,7 +397,7 @@
                                             @else
                                                 <pre style="white-space: pre-wrap;">{{$file->contents}}</pre>
                                             @endif
-                                        @elseif(($privateFiles || $reviewingOriginals) && in_array($file->getExtension(), ['doc', 'docx', 'xlsx'], true))
+                                        @elseif(($privateFiles || $localFiles) && in_array($file->getExtension(), ['doc', 'docx', 'xlsx'], true))
                                             <p>Office’i faili vaatamiseks <a class="underline" href="{{ $fileUrl }}">laadi fail alla</a>.</p>
                                         @else
                                         @switch($file->getExtension())

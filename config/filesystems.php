@@ -55,7 +55,15 @@ return [
             'use_path_style_endpoint' => env('AWS_USE_PATH_STYLE_ENDPOINT', false),
             'throw' => false,
         ],
-        'r2' => [
+        // Exercise the real publication workflow without writing to a public bucket.
+        'r2' => env('APP_ENV') === 'local' && env('DOCS_DEV_LOCAL_PUBLICATION', false) === true ? [
+            'driver' => 'local',
+            'root' => storage_path('app/private/published'),
+            'url' => env('APP_URL').'/storage',
+            'visibility' => 'private',
+            'directory_visibility' => 'private',
+            'throw' => true,
+        ] : [
             'driver' => 's3',
             'endpoint' => env('R2_ENDPOINT'),
             'url' => 'https://adr-docs.karlerss.com',

@@ -8,6 +8,7 @@ use App\Http\Controllers\PipelineMonitorController;
 use App\Http\Controllers\PortalAccessController;
 use App\Http\Controllers\RecheckController;
 use App\Http\Controllers\ReviewOriginalController;
+use App\Http\Controllers\ReviewPublicationController;
 use App\Http\Controllers\SessionController;
 use App\Http\Controllers\SitemapsController;
 use App\Http\Controllers\TakedownController;
@@ -33,6 +34,8 @@ Route::get('/eemaldamistaotlus/{takedownRequest}', [TakedownController::class, '
 Route::middleware('can:view-compliance')->group(function () {
     Route::get('/dokumendid/{document}/originaalid/{revision}/{file}', ReviewOriginalController::class)
         ->whereNumber('revision')->where('file', '-[1-9][0-9]*')->name('document.original');
+    Route::get('/dokumendid/{document}/failid/{file}/{version}', ReviewPublicationController::class)
+        ->whereNumber('document')->where('file', '-?[1-9][0-9]*')->where('version', '[a-f0-9]{64}')->name('document.publication');
 
     Route::get('/haldus/eemaldamistaotlused', [TakedownController::class, 'index'])->name('takedowns.index');
     Route::get('/haldus/eemaldamistaotlused/{takedownRequest}', [TakedownController::class, 'show'])->name('takedowns.show');

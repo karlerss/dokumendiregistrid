@@ -2,6 +2,7 @@
 
 namespace App\Lib;
 
+use App\Models\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -30,7 +31,8 @@ class CdnPurge
     {
         $urls = array_values(array_unique(array_map([self::class, 'url'], array_filter($keys))));
         $result = ['purged' => [], 'failed' => [], 'skipped' => false];
-        if ($urls === []) {
+        // Local publications are served directly with no-store. There is no edge cache.
+        if ($urls === [] || File::usesLocalPublication()) {
             return $result;
         }
         if (!$this->configured()) {

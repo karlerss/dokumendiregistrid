@@ -18,7 +18,7 @@ final class RunOcr
     {
         return [
             'languages' => array_map('trim', config('services.docling.ocr_languages')),
-            'python' => config('pii.python'), 'dpi' => 300,
+            'python' => config('pii.python_identity') ?? config('pii.python'), 'dpi' => 300,
         ];
     }
 

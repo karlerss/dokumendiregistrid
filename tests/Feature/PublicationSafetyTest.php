@@ -2,18 +2,28 @@
 
 namespace Tests\Feature;
 
+use App\Application\Documents\Revisions;
+use App\Application\Parsing\ParseFile;
+use App\Application\Parsing\PersistTree;
+use App\Application\Parsing\RunOcr;
+use App\Application\Redaction\BuildRedactionPlan;
+use App\Domain\Parsing\Attachment;
+use App\Domain\Parsing\PageReader;
 use App\Jobs\RedactDocument;
 use App\Jobs\RevertRedaction;
 use App\Lib\Compliance\AutoRedaction;
+use App\Lib\Compliance\DocumentAdminData;
 use App\Lib\Compliance\Decider;
 use App\Lib\Compliance\ReviewQueue;
 use App\Lib\Pii\Assessor;
 use App\Lib\Pii\Contexts;
 use App\Lib\Pii\Extractor;
 use App\Lib\Pii\LegitimateInterest;
+use App\Lib\Pii\PdfRedactor;
 use App\Lib\Pii\RedactionPlanner;
 use App\Lib\Pii\Redactor;
 use App\Models\Document;
+use App\Models\DocumentRevision;
 use App\Models\Organisation;
 use App\Models\PiiAssessment;
 use App\Models\PiiExtraction;
@@ -54,6 +64,95 @@ class PublicationSafetyTest extends TestCase
         $item = app(ReviewQueue::class)->flag($this->doc->fresh(), null, 'letter', 1);
         return app(Decider::class)->execute($item, $decision, 'human review', null, 'reviewer',
             $decision === 'redact' ? ['strings' => ['mari@example.test']] : []);
+    }
+
+    private function stagePagedPdf(): DocumentRevision
+    {
+        $files = app(PersistTree::class)->stage(new Attachment('pages.pdf', '%PDF-1.7', 'fixture'));
+        $revisions = app(Revisions::class);
+        $revision = $revisions->stage($this->doc, $revisions->current($this->doc), $files);
+        $this->mock(PageReader::class)->shouldReceive('read')->andReturn(
+            ['count' => 2, 'pages' => [
+                1 => ['text' => 'First page', 'status' => 'ok', 'words' => []],
+                2 => ['text' => '', 'status' => 'needs_ocr', 'words' => []],
+            ]],
+            ['count' => 2, 'pages' => [
+                2 => ['text' => 'Contact mari@example.test', 'status' => 'ok', 'words' => []],
+            ]],
+            ['count' => 2, 'pages' => [
+                2 => ['text' => 'Unreviewed OCR', 'status' => 'ok', 'words' => []],
+            ]],
+        );
+        app(ParseFile::class)->run($revision);
+        app(RunOcr::class)->run($revision, array_key_first($files), pages: [2]);
+        return $revision;
+    }
+
+    public function test_keep_projects_the_verified_staged_pdf_pages_into_the_viewer_and_index(): void
+    {
+        $this->stagePagedPdf();
+        $this->assertSame('letter.txt', $this->doc->files()->sole()->name);
+        $this->decide('keep');
+        $this->assertSame("First page\n\nContact mari@example.test", $this->doc->files()->sole()->contents);
+        $this->assertStringContainsString('First page', $this->doc->fresh()->file_contents);
+        $this->withoutVite()->get(route('document', $this->doc))->assertOk()->assertSee('Contact mari@example.test');
+    }
+
+    public function test_incomplete_pdf_and_withheld_image_never_gain_public_text_from_private_pages(): void
+    {
+        $files = app(PersistTree::class)->stage([
+            new Attachment('scan.pdf', '%PDF-1.7', 'fixture'),
+            new Attachment('photo.png', 'image', 'fixture'),
+        ]);
+        $revisions = app(Revisions::class);
+        $revision = $revisions->stage($this->doc, $revisions->current($this->doc), $files);
+        $this->mock(PageReader::class)->shouldReceive('read')->twice()->andReturn(
+            ['count' => 2, 'pages' => [
+                1 => ['text' => 'Private PDF', 'status' => 'ok', 'words' => []],
+                2 => ['text' => '', 'status' => 'needs_ocr', 'words' => []],
+            ]],
+            ['count' => 1, 'pages' => [
+                1 => ['text' => 'Private image mari@example.test', 'status' => 'ok', 'words' => []],
+            ]],
+        );
+        app(ParseFile::class)->run($revision);
+        $this->mock(PdfRedactor::class)->shouldReceive('redact')->once()->andThrow(new \RuntimeException());
+        $this->decide();
+        $this->assertSame(2, $this->doc->files()->count());
+        foreach ($this->doc->files as $file) {
+            $this->assertTrue($file->isWithheld());
+            $this->assertNull($file->contents);
+        }
+        $this->assertNull($this->doc->fresh()->file_contents);
+    }
+
+    public function test_staged_pdf_text_is_redacted_before_publication_and_revert_uses_only_the_approved_pages(): void
+    {
+        $revision = $this->stagePagedPdf();
+        $plan = app(BuildRedactionPlan::class)->run($revision, strings: ['mari@example.test']);
+        $preview = DocumentAdminData::preview($revision, $plan);
+        $this->assertSame("First page\n\nContact mari@example.test", $preview[0]['before']);
+        $this->assertSame("First page\n\nContact [eemaldatud]", $preview[0]['after']);
+        $pdf = $this->mock(PdfRedactor::class);
+        $pdf->shouldReceive('redact')->once()->andReturnUsing(function ($input, $output) {
+            file_put_contents($output, '%PDF redacted');
+            return ['pages' => 2, 'hits' => ['mari@example.test' => 1], 'evidence' => []];
+        });
+        $pdf->shouldReceive('verify')->once();
+        $this->decide();
+        $file = $this->doc->files()->sole();
+        $this->assertNotNull($file->redacted_location);
+        $this->assertSame("First page\n\nContact [eemaldatud]", $file->contents);
+        $this->assertStringNotContainsString('mari@example.test', $this->doc->fresh()->file_contents);
+        $this->withoutVite()->get(route('document', $this->doc))->assertOk()
+            ->assertSee('Contact [eemaldatud]')->assertDontSee('mari@example.test');
+        $row = PiiRedaction::sole();
+        $this->assertSame("First page\n\nContact mari@example.test", $row->before['files'][$file->id]['contents']);
+
+        app(RunOcr::class)->run($revision, $file->id, force: true, pages: [2]);
+        (new RevertRedaction($row->id, 'reviewer'))->handle(app(Redactor::class));
+        $this->assertSame("First page\n\nContact mari@example.test", $file->fresh()->contents);
+        $this->assertStringNotContainsString('Unreviewed OCR', $this->doc->fresh()->file_contents);
     }
 
     private function assess(): PiiAssessment

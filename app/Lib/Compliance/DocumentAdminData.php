@@ -14,6 +14,7 @@ use App\Lib\Pii\RedactionPlanner;
 use App\Lib\Pii\Rules;
 use App\Models\ComplianceAction;
 use App\Models\Document;
+use App\Models\DocumentRevision;
 use App\Models\DocumentStatusChange;
 use App\Models\PiiAssessment;
 use App\Models\PiiRedaction;
@@ -63,7 +64,7 @@ class DocumentAdminData
                 'redactions' => $redactions,
                 'active' => $active,
                 'plan' => $plan,
-                'preview' => $plan ? self::preview(app(Revisions::class)->snapshot($revision), $plan) : null,
+                'preview' => $plan ? self::preview($revision, $plan) : null,
                 'contexts' => Contexts::LABELS,
                 'flagLabels' => Flags::LABELS,
                 'flagged' => Extractor::isFlagged($document),
@@ -77,11 +78,11 @@ class DocumentAdminData
      *
      * @return array<int, array{file: string, surface: string, before: string, after: string}>
      */
-    public static function preview(Document $document, array $plan): array
+    public static function preview(DocumentRevision $revision, array $plan): array
     {
         $out = [];
-        foreach ($document->files as $file) {
-            $text = (string)$file->contents;
+        foreach (Revisions::textFiles($revision, $plan['content_id']) as $file) {
+            $text = (string)$file['contents'];
             if ($text === '') {
                 continue;
             }
@@ -92,7 +93,7 @@ class DocumentAdminData
                     $start = max(0, $pos - 60);
                     $before = mb_strcut($text, $start, min(mb_strlen($m[0][0]) + 120, strlen($text) - $start));
                     $after = RedactionPlanner::replaceAll($before, $plan['replacements']);
-                    $out[] = ['file' => $file->name, 'surface' => $r['surface'], 'before' => $before, 'after' => $after];
+                    $out[] = ['file' => $file['name'], 'surface' => $r['surface'], 'before' => $before, 'after' => $after];
                 }
             }
         }

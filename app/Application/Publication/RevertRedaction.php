@@ -30,7 +30,8 @@ final class RevertRedaction
                 throw new DecisionException('No trusted original for this publication.');
             }
             $transition = 'revert:'.$row->id;
-            $this->publication->project($revision, $transition, Publication::originalText($revision), [], $row,
+            $contentId = $row->decision?->plan_hash === Revisions::digest($row->plan) ? ($row->plan['content_id'] ?? null) : null;
+            $this->publication->project($revision, $transition, Publication::originalText($revision, $contentId), [], $row,
                 function () use ($row, $actor) {
                     $row->appendLog('revert', 'applied');
                     $row->forceFill(['reverted_at' => now(), 'reverted_by' => $actor])->save();

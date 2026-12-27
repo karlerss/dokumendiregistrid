@@ -16,8 +16,8 @@ final class ReviewOriginalController
     public function __invoke(Request $request, Document $document, string $revision, string $file,
         ReviewOriginals $originals, Revisions $revisions): Response
     {
-        $entry = $originals->files($document)[$file] ?? null;
-        abort_unless($entry && (string)$entry['revision_id'] === $revision, 404);
+        $entry = $originals->find($document, $revision, $file);
+        abort_unless($entry, 404);
 
         try {
             // Validate the bytes against the immutable revision before returning anything.

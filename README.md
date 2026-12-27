@@ -355,10 +355,11 @@ revision's originals on the document page. This setting defaults to false
 and requires the local environment and a local private disk. Keep the
 originals outside the public web root. If the site uses a separate database
 copy, mirror the matching `originals/` files into its private disk as
-read-only files. Build the viewer with `npm run build`.
+read-only files.
 
-The **Originaalfailid** section previews PDFs and UTF-8 text locally in the
-browser. Reviewers can download the original bytes. Each request checks
+The regular **Failid** viewer shows the original PDF in the browser's
+PDF viewer and the extracted text under **Tekst**. Reviewers can download
+the original bytes. Each request checks
 the current revision and the stored SHA-256 hash. Access ends when the
 revision changes, publication starts or the document is removed. Reviewing
 a file leaves the document's visibility unchanged.

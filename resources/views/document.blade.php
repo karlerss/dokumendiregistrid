@@ -10,7 +10,9 @@
 @endsection
 
 @section('content')
-    @php($privateFiles = auth()->user()?->can('access-portal') && !app(\App\Support\PortalAccess::class)->isOpen())
+    @php($reviewingOriginals = isset($admin['originals']))
+    @php($viewerFiles = $admin['originals'] ?? $document->files)
+    @php($privateFiles = !$reviewingOriginals && auth()->user()?->can('access-portal') && !app(\App\Support\PortalAccess::class)->isOpen())
     <div class="px-4">
         <div class="container mx-auto bg-white mb-8">
             <h1 class="text-3xl mb-4 font-bold">{{ $document->title }}</h1>
@@ -35,9 +37,6 @@
 
             <div class="grid grid-cols-2 gap-4">
                 <div class="md:col-span-1 col-span-2">
-                    @if(!empty($admin['originals']))
-                        @include('admin.review-originals', ['originals' => $admin['originals']])
-                    @endif
                     <x-bladewind.table compact="true" divider="thin" hover_effect="false">
                         <tr>
                             <td class="text-right">Dokumendiregister</td>
@@ -306,9 +305,9 @@
         </div>
 
         <hr class="mb-4">
-        @if($document->files->count())
+        @if($viewerFiles->count())
             <div class="container mx-auto">
-                <h2 class="text-2xl font-bold mb-4">Failid</h2>
+                <h2 @if($reviewingOriginals) id="originaalid" @endif class="text-2xl font-bold mb-4">Failid</h2>
                 @if($privateFiles)
                     <p id="file-session-error" role="alert" hidden>Failidele juurdepääsu ei õnnestunud kinnitada. Laadi leht uuesti või logi uuesti sisse.</p>
                 @endif
@@ -316,7 +315,7 @@
             <div class="grid gap-4 grid-cols-4">
                 <div class="md:col-span-1 col-span-4">
                     <div class="file-tree p-2 pl-0 pt-0">
-                        @foreach($document->files->whereNull('parent_id') as $file)
+                        @foreach($viewerFiles->whereNull('parent_id') as $file)
                             <x-file-list-item
                                 :file="$file"
                                 :parent="null"
@@ -326,8 +325,8 @@
                     </div>
                 </div>
                 <div class="md:col-span-3 col-span-4">
-                    @foreach($document->files as $file)
-                        @php($fileUrl = $file->url)
+                    @foreach($viewerFiles as $file)
+                        @php($fileUrl = $reviewingOriginals ? route('document.original', [$document, $file->revision_id, $file->id]) : $file->url)
                         @if($privateFiles && !$admin && $fileUrl)
                             @php($fileUrl .= '?file_id='.$file->id)
                         @endif
@@ -356,7 +355,9 @@
                                                 id="switch-text-{{$file->id}}"
                                             >Tekst
                                             </button>
-                                            @if(auth()->user()?->can('manage-portal'))
+                                            @if($reviewingOriginals)
+                                                <a href="{{ $fileUrl }}?download=1" class="underline" download>Laadi alla</a>
+                                            @elseif(auth()->user()?->can('manage-portal'))
                                                 <form action="{{route('file.replace', $file)}}" method="post"
                                                       enctype="multipart/form-data" style="display: inline;">
                                                     @csrf
@@ -394,7 +395,7 @@
                                             @else
                                                 <pre style="white-space: pre-wrap;">{{$file->contents}}</pre>
                                             @endif
-                                        @elseif($privateFiles && in_array($file->getExtension(), ['doc', 'docx', 'xlsx'], true))
+                                        @elseif(($privateFiles || $reviewingOriginals) && in_array($file->getExtension(), ['doc', 'docx', 'xlsx'], true))
                                             <p>Office’i faili vaatamiseks <a class="underline" href="{{ $fileUrl }}">laadi fail alla</a>.</p>
                                         @else
                                         @switch($file->getExtension())
@@ -482,7 +483,7 @@
 
 @section('script')
     <script>
-        @if($privateFiles && $document->files->isNotEmpty())
+        @if($privateFiles && $viewerFiles->isNotEmpty())
         fileSession.then(ready => {
             if (!ready) {
                 document.getElementById('file-session-error').hidden = false;
@@ -536,14 +537,14 @@
             document.querySelector('#text-' + id).classList.remove('hidden');
         }
 
-        @php($firstFileId = $document->files->whereNotNull('contents')->first()?->id)
+        @php($firstFileId = ($viewerFiles->whereNotNull('contents')->first() ?? $viewerFiles->first())?->id)
         @if($firstFileId)
         document.addEventListener('DOMContentLoaded', () => {
-            showFile({{ $document->files->whereNotNull('contents')->first()->id }});
+            showFile({{ $firstFileId }});
         });
         @endif
         document.addEventListener('DOMContentLoaded', () => {
-            @foreach($document->files as $file)
+            @foreach($viewerFiles as $file)
             document.querySelector('#switch-preview-{{$file->id}}').addEventListener('click', () => {
                 showPreview({{$file->id}});
             });

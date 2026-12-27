@@ -49,7 +49,7 @@ class DocumentAdminData
         }
 
         return [
-            'originals' => app(ReviewOriginals::class)->files($document),
+            'originals' => app(ReviewOriginals::class)->forViewer($document),
             'item' => ReviewItem::where('document_id', $document->id)->latest('id')->first(),
             'takedowns' => TakedownRequest::where('document_id', $document->id)->latest('id')->get(),
             'changes' => DocumentStatusChange::where('document_id', $document->id)->orderByDesc('occurred_at')->limit(15)->get(),

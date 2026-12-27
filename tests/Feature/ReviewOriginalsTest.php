@@ -3,12 +3,16 @@
 namespace Tests\Feature;
 
 use App\Application\Documents\Revisions;
+use App\Application\Parsing\ParseFile;
 use App\Application\Parsing\PersistTree;
 use App\Domain\Parsing\Attachment;
+use App\Domain\Parsing\PageReader;
 use App\Models\Document;
 use App\Models\Organisation;
+use App\Support\PortalAccess;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
+use Symfony\Component\DomCrawler\Crawler;
 use Tests\TestCase;
 
 class ReviewOriginalsTest extends TestCase
@@ -42,16 +46,23 @@ class ReviewOriginalsTest extends TestCase
         }
         $revision = $revisions->stage($this->doc, $base, $files);
         $url = route('document.original', ['document' => $this->doc->id, 'revision' => $revision->id, 'file' => $id]);
-        return [$url, $files[$id]['original_private_location']];
+        return [$url, $files[$id]['original_private_location'], $id, $revision];
     }
 
-    public function test_reviewers_can_preview_or_download_a_hidden_documents_original_privately(): void
+    public function test_reviewers_can_preview_and_download_hidden_originals_in_the_file_viewer(): void
     {
+        app(PortalAccess::class)->setOpen(false);
         $this->doc->update(['visible' => false]);
-        [$url, $key] = $this->stage();
+        [$url, $key, $id] = $this->stage();
         foreach (['admin', 'regulator'] as $role) {
-            $this->actingAsRole($role)->get(route('document', $this->doc))->assertOk()
-                ->assertSee('id="originaalid"', false)->assertSee($url)->assertDontSee($key);
+            $page = $this->actingAsRole($role)->get(route('document', $this->doc))->assertOk()
+                ->assertSee(['id="originaalid"', "showFile($id);", 'href="'.$url.'?download=1"'], false)
+                ->assertDontSee($key)->assertDontSee('<canvas', false)->assertDontSee(route('file.replace', $id));
+            $viewer = new Crawler($page->getContent());
+            $this->assertSame('private.pdf', $viewer->filter(".file-tree [data-file-list-id=\"$id\"]")->text());
+            $preview = $viewer->filter("[data-file-id=\"$id\"] #preview-$id iframe");
+            $this->assertSame($url, $preview->attr('src'));
+            $this->assertNull($preview->attr('data-file-src'));
             $response = $this->get($url)->assertOk()->assertContent('%PDF-1.7')
                 ->assertHeader('Content-Type', 'application/pdf')->assertHeader('Cache-Control', 'no-store, private');
             $this->assertStringStartsWith('inline', $response->headers->get('Content-Disposition'));
@@ -59,6 +70,30 @@ class ReviewOriginalsTest extends TestCase
         }
         $this->assertDatabaseCount('files', 0);
         $this->assertSame([], Storage::disk('r2')->allFiles());
+    }
+
+    public function test_text_tab_shows_escaped_page_text_from_the_staged_revision(): void
+    {
+        [, , $id, $revision] = $this->stage();
+        $text = 'Pärnu <script>bad()</script>';
+        $this->mock(PageReader::class)->shouldReceive('read')->once()->andReturn([
+            'count' => 1, 'pages' => [1 => ['text' => $text, 'status' => 'ok', 'words' => []]],
+        ]);
+        app(ParseFile::class)->run($revision, $id);
+        $page = $this->actingAsRole('regulator')->get(route('document', $this->doc))->assertOk()
+            ->assertSee(['id="switch-preview-'.$id.'"', 'id="switch-text-'.$id.'"'], false)
+            ->assertDontSee($text, false);
+        $this->assertSame($text, (new Crawler($page->getContent()))->filter("#text-$id")->text());
+    }
+
+    public function test_staged_office_files_never_link_to_public_storage_or_external_viewers(): void
+    {
+        [$url, $key, $id, $revision] = $this->stage('private.docx', 'Office bytes');
+        $this->actingAsRole('admin')->get(route('document', $this->doc))->assertOk()
+            ->assertSee('href="'.$url.'?download=1"', false)->assertSee('private.docx')
+            ->assertDontSee('view.officeapps.live.com')->assertDontSee($key)
+            ->assertDontSee($revision->files[$id]['location']);
+        $this->get($url)->assertOk()->assertDownload()->assertContent('Office bytes');
     }
 
     public function test_guests_and_readers_cannot_discover_or_fetch_originals_on_an_open_portal(): void

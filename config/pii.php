@@ -15,7 +15,7 @@ return [
 
     // Model used for extraction. Any model that supports strict JSON schema output.
     'model' => env('PII_MODEL', $driver === 'codex'
-        ? env('CODEX_MODEL', 'gpt-6.3-astra')
+        ? env('CODEX_MODEL', 'gpt-6-luna')
         : env('OPENAI_MODEL', 'gpt-5.4')),
 
     // Character budget per user prompt, including metadata and headings.

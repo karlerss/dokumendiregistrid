@@ -392,7 +392,7 @@ and restart queue workers.
 ```dotenv
 AI_DRIVER=codex
 CODEX_BINARY=codex
-CODEX_MODEL=gpt-6.3-astra
+CODEX_MODEL=gpt-6-luna
 CODEX_TIMEOUT=300
 ```
 

@@ -2,6 +2,7 @@
 
 namespace App\Lib\Compliance;
 
+use App\Application\Documents\DocumentLock;
 use App\Application\Documents\ReviewOriginals;
 use App\Application\Documents\Revisions;
 use App\Application\Redaction\BuildRedactionPlan;
@@ -32,6 +33,17 @@ class DocumentAdminData
 {
     public function for(Document $document): array
     {
+        // Preparing a review may initialise a revision. While a worker owns it,
+        // keep the viewer available without presenting an unchecked assessment.
+        $review = app(DocumentLock::class)->run($document->id, fn() => $this->review($document), wait: false);
+        return [
+            'busy' => $review === false,
+            'originals' => app(ReviewOriginals::class)->forViewer($document),
+        ] + ($review ?: []);
+    }
+
+    private function review(Document $document): array
+    {
         $document->loadMissing(['organisation', 'files.signatures', 'remoteState']);
 
         $extraction = Assessor::latestUsableExtraction($document);
@@ -50,7 +62,6 @@ class DocumentAdminData
         }
 
         return [
-            'originals' => app(ReviewOriginals::class)->forViewer($document),
             'item' => ReviewItem::where('document_id', $document->id)->latest('id')->first(),
             'takedowns' => TakedownRequest::where('document_id', $document->id)->latest('id')->get(),
             'changes' => DocumentStatusChange::where('document_id', $document->id)->orderByDesc('occurred_at')->limit(15)->get(),

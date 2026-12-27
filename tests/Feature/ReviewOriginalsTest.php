@@ -11,6 +11,7 @@ use App\Models\Document;
 use App\Models\Organisation;
 use App\Support\PortalAccess;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\DomCrawler\Crawler;
 use Tests\TestCase;
@@ -70,6 +71,22 @@ class ReviewOriginalsTest extends TestCase
         }
         $this->assertDatabaseCount('files', 0);
         $this->assertSame([], Storage::disk('r2')->allFiles());
+    }
+
+    public function test_only_reviewers_can_view_staged_files_while_a_worker_holds_the_document_lock(): void
+    {
+        [$url] = $this->stage();
+        $lock = Cache::lock('document-processing:'.$this->doc->id, 60);
+        $this->assertTrue($lock->get());
+        try {
+            $this->get(route('document', $this->doc))->assertOk()->assertDontSee($url);
+            $this->get($url)->assertForbidden();
+            $this->actingAsRole('regulator')->get(route('document', $this->doc))->assertOk()
+                ->assertSee('Dokumenti töödeldakse')->assertSee('src="'.$url.'"', false);
+            $this->get($url)->assertOk()->assertContent('%PDF-1.7');
+        } finally {
+            $lock->release();
+        }
     }
 
     public function test_text_tab_shows_escaped_page_text_from_the_staged_revision(): void

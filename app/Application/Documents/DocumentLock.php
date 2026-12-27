@@ -9,19 +9,22 @@ final class DocumentLock
 {
     private static array $held = [];
 
-    public function run(int $documentId, callable $work): mixed
+    /** A non-blocking caller gets false if a different process holds the lock. */
+    public function run(int $documentId, callable $work, bool $wait = true): mixed
     {
         if (isset(self::$held[$documentId])) {
             return $work();
         }
 
-        return Cache::lock("document-processing:$documentId", 3900)->block(10, function () use ($documentId, $work) {
+        $lock = Cache::lock("document-processing:$documentId", 3900);
+        $callback = function () use ($documentId, $work) {
             self::$held[$documentId] = true;
             try {
                 return $work();
             } finally {
                 unset(self::$held[$documentId]);
             }
-        });
+        };
+        return $wait ? $lock->block(10, $callback) : $lock->get($callback);
     }
 }

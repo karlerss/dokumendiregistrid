@@ -17,6 +17,7 @@ use App\Models\PiiExtraction;
 use App\Models\PiiRedaction;
 use App\Models\PiiSubject;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
@@ -111,6 +112,26 @@ class PiiAdminTest extends TestCase
             ->assertSee('Redigeerimise plaan')
             ->assertSee('Rakenda redigeerimine')
             ->assertSee('M. M.');
+    }
+
+    public function test_busy_document_can_be_viewed_without_using_a_stale_plan_or_releasing_the_worker_lock(): void
+    {
+        $doc = $this->doc();
+        $assessment = $this->assessed($doc);
+        $lock = Cache::lock("document-processing:$doc->id", 60);
+        $this->assertTrue($lock->get());
+        try {
+            $this->asAdmin()->get(route('document', $doc))->assertOk()
+                ->assertSee('Dokumenti töödeldakse')->assertSee('kiri.pdf')
+                ->assertDontSee('Rakenda redigeerimine')->assertDontSee('Hoiatus')
+                ->assertDontSee(route('pii.acknowledge', $assessment));
+            $this->assertFalse(Cache::lock("document-processing:$doc->id", 60)->get());
+            $this->assertDatabaseCount('document_revisions', 1);
+        } finally {
+            $lock->release();
+        }
+        $this->get(route('document', $doc))->assertOk()
+            ->assertDontSee('Dokumenti töödeldakse')->assertSee('Rakenda redigeerimine');
     }
 
     public function test_extract_button_queues_admin_request(): void

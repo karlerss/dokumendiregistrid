@@ -94,7 +94,7 @@
                                 </td>
                             </tr>
                         @endif
-                        @if($admin)
+                        @if($admin && !$admin['busy'])
                             <tr>
                                 <td class="text-right">Isikuandmed (admin)</td>
                                 <td class="!text-gray-900">
@@ -164,7 +164,15 @@
                     </x-bladewind.table>
                 </div>
                 <div class="md:col-span-1 col-span-2">
-                    @if($admin ?? null)
+                    @if($admin['busy'] ?? false)
+                        <div id="isikuandmed" role="status" class="mb-4">
+                            Dokumenti töödeldakse. Pärast töötlemist värskenda lehte.
+                            <a class="underline" href="{{ route('pipeline.index', ['document' => $document->id, 'state' => 'all']) }}">Töötlemise ülevaade</a>
+                            @if($reviewingOriginals)
+                                <a class="underline" href="#originaalid">Originaalfailid</a>
+                            @endif
+                        </div>
+                    @elseif($admin)
                         @include('admin.document-panel')
                     @endif
                     @if($lia ?? null)

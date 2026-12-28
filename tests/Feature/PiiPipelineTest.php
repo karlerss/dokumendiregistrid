@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Application\Documents\Revisions;
+use App\Application\Redaction\BuildRedactionPlan;
 use App\Jobs\AssessDocumentPii;
 use App\Jobs\ExtractDocumentPii;
 use App\Lib\LLM\AiProvider;
@@ -11,8 +13,10 @@ use App\Lib\Pii\Contexts;
 use App\Lib\Pii\Extractor;
 use App\Lib\Pii\Flags;
 use App\Lib\Pii\PdfRedactor;
+use App\Lib\Pii\PromptBuilder;
 use App\Lib\Pii\RedactionPlanner;
 use App\Lib\Pii\Redactor;
+use App\Lib\Pii\Schema;
 use App\Models\Document;
 use App\Models\DocumentRemoteState;
 use App\Models\File;
@@ -20,7 +24,6 @@ use App\Models\Organisation;
 use App\Models\PiiAssessment;
 use App\Models\PiiExtraction;
 use App\Models\PiiRedaction;
-use App\Models\PiiSubject;
 use App\Models\Signature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Process;
@@ -62,7 +65,7 @@ class PiiPipelineTest extends TestCase
             'document_id' => $doc->id,
             'name' => 'Vastus_M.Maasikas.pdf',
             'location' => 'abc/vastus.pdf',
-            'contents' => "Austatud Mari Maasikas\n\nTeie 01.05.2025 pöördumine (isikukood 49403136515) on läbi vaadatud. Elate aadressil Pihlaka tn 3, Tammsaare küla. Vt ka Mari Maasikase varasem kiri ja Tammsaare muuseum.\n\nLugupidamisega\nAnts Ametnik\nants.ametnik@transpordiamet.ee\nTeine isik 37605030299 mainitud.",
+            'contents' => "Austatud Mari Maasikas\n\nTeie 01.05.2025 pöördumine (isikukood 49403136515) on läbi vaadatud. Elate aadressil Pihlaka tn 3, Tammsaare küla. Vt ka Mari Maasikase varasem kiri ja Tammsaare muuseum.\n\nLugupidamisega\nAnts Ametnik\nants.ametnik@transpordiamet.ee\ninfo@example.test\nTeine isik 37605030299 mainitud.",
             'html' => '<p>Austatud <b>Mari</b> Maasikas</p><p>isikukood 49403136515</p><p>Ants Ametnik</p><p>37605030299</p>',
             'parsed_with' => \App\Lib\Parser\PdfParser::class,
         ]);
@@ -135,7 +138,7 @@ class PiiPipelineTest extends TestCase
         ];
     }
 
-    public function test_extraction_grounds_merges_sweeps_and_never_touches_visibility(): void
+    public function test_worker_grounds_only_model_subjects_and_never_touches_visibility(): void
     {
         Queue::fake();
         $doc = $this->document();
@@ -147,15 +150,21 @@ class PiiPipelineTest extends TestCase
 
         $row->refresh();
         $this->assertSame(PiiExtraction::STATUS_DONE, $row->status);
+        $this->assertSame(Extractor::PROMPT_VERSION, $row->prompt_version);
+        $this->assertSame(['llm'], array_keys($row->detector_ids));
+        $this->assertTrue((bool)$row->full_run);
         $this->assertSame(1100, $row->input_tokens + $row->output_tokens);
         $this->assertSame('INFORMATION_REQUEST', $row->matter);
         $this->assertSame(0, Extractor::selectionQuery()->count(), 'extracted documents leave the selection');
         Queue::assertPushed(AssessDocumentPii::class);
 
         $subjects = $row->subjects()->orderBy('id')->get();
-        $this->assertCount(3, $subjects, 'hallucinated subject dropped, unattributed code swept in');
+        $this->assertEqualsCanonicalizing(['Mari Maasikas', 'Ants Ametnik'], $subjects->pluck('name')->all());
+        $this->assertNotContains('37605030299', $subjects->pluck('personal_code')->all());
+        $this->assertNotContains('info@example.test', $subjects->pluck('identifiers')->collapse()->pluck('value')->all());
 
         $mari = $subjects->firstWhere('name', 'Mari Maasikas');
+        $this->assertSame(Contexts::PRIVATE_PERSON_APPLICANT, $mari->context);
         $this->assertSame('49403136515', $mari->personal_code, 'code normalised');
         $this->assertEqualsCanonicalizing(['Mari Maasikas', 'M. M.', 'M.Maasikas', '49403136515'], $mari->verifiedForms());
         $this->assertSame(['Maasikale'], $mari->unverified_forms);
@@ -163,20 +172,106 @@ class PiiPipelineTest extends TestCase
         $this->assertTrue($ids->firstWhere('type', 'POSTAL_ADDRESS')['verified']);
         $this->assertFalse($ids->firstWhere('type', 'PHONE')['verified']);
 
-        $swept = $subjects->firstWhere('personal_code', '37605030299');
-        $this->assertNotNull($swept, 'personal code in text that the model did not attribute');
-        $this->assertSame(Contexts::UNKNOWN, $swept->context);
-        $this->assertNull($swept->name);
-
         $this->assertCount(1, $row->raw_response['dropped_subjects']);
         $this->assertTrue($doc->fresh()->visible, 'extraction never changes visibility');
+    }
+
+    public function test_extraction_prompt_covers_the_current_classification_schema_on_every_chunk(): void
+    {
+        $prompt = PromptBuilder::systemPrompt();
+        $this->assertStringStartsWith($prompt, PromptBuilder::systemPrompt(true));
+        foreach ([...Schema::MATTERS, ...Contexts::ALL, ...Schema::ROLES, ...Schema::IDENTIFIER_TYPES, ...Flags::MODEL_FLAGS] as $choice) {
+            $this->assertMatchesRegularExpression('/\b'.$choice.'\b/', $prompt, "Missing guidance for $choice");
+        }
+    }
+
+    public function test_worker_preserves_distinct_inflected_forms_and_email_only_work_contacts(): void
+    {
+        Queue::fake();
+        $doc = $this->document();
+        $file = $doc->files()->sole();
+        $file->update(['contents' => $file->contents."\nM. Maasika vaie. M. Maasikas palub vastust.\n"
+            .'Koopia: info@example.test, ametnik.nimi@vald.example.test, kantselei@example.test']);
+        $response = $this->modelResponse();
+        $response['subjects'][0]['surface_forms'][] = 'M. Maasikas';
+        $response['subjects'][0]['surface_forms'][] = 'M. Maasika';
+        $response['subjects'][] = [
+            'name' => null, 'personal_code' => null, 'surface_forms' => ['ametnik.nimi'],
+            'linked_metadata_initials' => null, 'context' => Contexts::PUBLIC_OFFICIAL_WORK_MATTER,
+            'role' => 'ADDRESSEE', 'organisation' => 'Vallavalitsus',
+            'identifiers' => [['type' => 'EMAIL', 'value' => 'ametnik.nimi@vald.example.test', 'nature' => 'WORK']],
+            'subject_flags' => [], 'evidence' => 'ametnik.nimi@vald.example.test', 'confidence' => 'MEDIUM',
+        ];
+        $this->mock(AiProvider::class)->shouldReceive('getJsonWithUsage')->once()
+            ->with(PromptBuilder::systemPrompt(), \Mockery::on(fn($text) => str_contains($text, 'M. Maasika vaie')
+                && str_contains($text, 'ametnik.nimi@vald.example.test')), \Mockery::type('array'))
+            ->andReturn(['data' => $response, 'input_tokens' => 1000, 'output_tokens' => 100, 'model' => 'fake']);
+        $row = Extractor::request($doc, PiiExtraction::REQUESTED_BY_WORKER);
+        app(Extractor::class)->run($row);
+
+        $contact = $row->subjects()->whereNull('name')->sole();
+        $this->assertSame(['ametnik.nimi@vald.example.test'], array_column($contact->identifiers, 'value'));
+        $this->assertTrue($contact->identifiers[0]['verified']);
+        $assessment = app(Assessor::class)->assess($doc);
+        $plan = (new RedactionPlanner())->plan($doc->fresh(), $assessment, $row->subjects()->get());
+        $surfaces = array_column($plan['replacements'], 'surface');
+        $this->assertContains('M. Maasikas', $surfaces);
+        $this->assertContains('M. Maasika', $surfaces);
+        $this->assertNotContains('ametnik.nimi@vald.example.test', $surfaces);
+        $this->assertNotContains('ametnik.nimi', $surfaces);
+    }
+
+    public function test_preview_covers_an_omitted_abbreviation_only_for_the_same_verified_private_name(): void
+    {
+        Queue::fake();
+        $doc = $this->document();
+        $file = $doc->files()->sole();
+        $file->update(['contents' => 'Mari Kuke kiri. Mari Kukk palub vastust. M. Kukk esitas vaide. M. Kuke soov. M. Kukesaar jääb.']);
+        $response = $this->modelResponse();
+        $response['subjects'][0]['name'] = 'Mari Kukk';
+        $response['subjects'][0]['surface_forms'] = ['Mari Kukk', 'Mari Kuke', 'M. Kukk'];
+        $this->fakeAi($response);
+        $row = Extractor::request($doc, PiiExtraction::REQUESTED_BY_WORKER);
+        app(Extractor::class)->run($row);
+        $assessment = app(Assessor::class)->assess($doc);
+        $revision = app(Revisions::class)->current($doc);
+        $plan = app(BuildRedactionPlan::class)->run($revision, $assessment);
+        $person = $row->subjects()->where('name', 'Mari Kukk')->sole();
+        $this->assertNotContains('M. Kuke', $person->verifiedForms());
+        $additional = collect($plan['replacements'])->sole('kind', 'exact_name');
+        $this->assertSame($person->id, $additional['subject_id']);
+        $this->assertSame('M. Kuke', $additional['surface']);
+        $this->assertSame(1, $plan['files'][$file->id]['expected']['M. Kuke']);
+        $this->assertSame('M. K. kiri. M. K. palub vastust. M. K. esitas vaide. M. K. soov. M. Kukesaar jääb.',
+            RedactionPlanner::replaceAll($file->contents, $plan['replacements']));
+
+        $previous = new PiiRedaction(['plan' => ['replacements' => [
+            ['surface' => 'M. Kuke', 'kind' => 'name', 'replacement' => 'X'],
+        ]]]);
+        $continued = (new RedactionPlanner())->supersede($plan, $previous);
+        $this->assertSame('M. K.', RedactionPlanner::replaceAll('M. Kukele', $continued['replacements']));
+    }
+
+    private function authorized(Document $doc, array $plan): PiiRedaction
+    {
+        $item = app(\App\Lib\Compliance\ReviewQueue::class)->flag($doc, null, 'letter', 1);
+        $revision = app(\App\Application\Documents\Revisions::class)->current($doc);
+        $bound = app(\App\Application\Redaction\BuildRedactionPlan::class)->run($revision,
+            $plan['assessment_id'] ? PiiAssessment::findOrFail($plan['assessment_id']) : null,
+            $plan['assessment_id'] ? [] : array_column($plan['replacements'], 'surface'));
+        $decision = app(\App\Application\Decisions\RecordDecision::class)->run($revision, $item, 'redact', 'admin', 'review', 'human', $bound);
+        return PiiRedaction::create(['document_id' => $doc->id, 'applied_by' => 'admin', 'plan' => $bound,
+            'assessment_id' => $bound['assessment_id'], 'revision_id' => $revision->id, 'decision_id' => $decision->id]);
     }
 
     public function test_assessment_planning_redaction_and_revert(): void
     {
         Queue::fake();
         $doc = $this->document();
-        $this->fakeAi($this->modelResponse());
+        $response = $this->modelResponse();
+        $response['subjects'][1]['context'] = Contexts::UNKNOWN;
+        $response['subjects'][1]['personal_code'] = '37605030299';
+        $this->fakeAi($response);
         $row = Extractor::request($doc, PiiExtraction::REQUESTED_BY_ADMIN);
         app(Extractor::class)->run($row);
 
@@ -185,9 +280,9 @@ class PiiPipelineTest extends TestCase
         $this->assertSame(PiiAssessment::BAND_HIGH, $assessment->band);
         $this->assertSame($assessment->id, (new Assessor())->assess($doc)->id, 'idempotent');
 
-        // Admin overrides the swept UNKNOWN subject to an official → still HIGH from Mari; re-assess creates a new row
-        $swept = PiiSubject::where('personal_code', '37605030299')->first();
-        $swept->forceFill(['context_override' => Contexts::PUBLIC_OFFICIAL_WORK_MATTER, 'overridden_at' => now()->addSecond()])->save();
+        // An admin confirms the model's unclassified signatory is an official.
+        $official = $row->subjects()->where('personal_code', '37605030299')->sole();
+        $official->forceFill(['context_override' => Contexts::PUBLIC_OFFICIAL_WORK_MATTER, 'overridden_at' => now()->addSecond()])->save();
         $assessment2 = (new Assessor())->assess($doc);
         $this->assertNotSame($assessment->id, $assessment2->id);
         $this->assertTrue($doc->fresh()->visible);
@@ -210,7 +305,14 @@ class PiiPipelineTest extends TestCase
             public function redact(string $inputPath, string $outputPath, array $forms): array
             {
                 file_put_contents($outputPath, '%PDF redacted');
-                return ['hits' => ['Mari Maasikas' => 2] + array_fill_keys($forms, 1), 'pages' => 1];
+                return ['hits' => ['Mari Maasikas' => 2] + array_fill_keys(array_column($forms, 'surface'), 1), 'pages' => 1, 'evidence' => [['regions' => []]]];
+            }
+
+            public function verify(string $path, array $forms, array $evidence): void
+            {
+                if (!str_starts_with(file_get_contents($path), '%PDF') || count($evidence) !== 1) {
+                    throw new \RuntimeException('Invalid fake PDF');
+                }
             }
 
             public function convertToPdf(string $inputPath, string $outputDir): string
@@ -223,7 +325,7 @@ class PiiPipelineTest extends TestCase
                 throw new \RuntimeException('not needed');
             }
         });
-        $redaction = PiiRedaction::create(['document_id' => $doc->id, 'assessment_id' => $assessment2->id, 'applied_by' => 'admin', 'plan' => $plan]);
+        $redaction = $this->authorized($doc, $plan);
         (new \App\Jobs\RedactDocument($redaction->id))->handle(app(Redactor::class));
 
         $redaction->refresh();
@@ -300,15 +402,18 @@ class PiiPipelineTest extends TestCase
         $this->assertSame(RedactionPlanner::ACTION_KEEP, $plan['files'][$doc->files()->first()->id]['action']);
 
         Process::fake(function ($process) {
+            if ($process->command[2] === '--verify') {
+                return Process::result(json_encode(['verified' => true, 'pages' => 1]));
+            }
             $name = file_get_contents($process->command[2]);
             file_put_contents($process->command[3], '%PDF candidate ' . $name);
             return Process::result(json_encode([
-                'verified' => $name !== 'unverified.pdf', 'pages' => 1,
+                'verified' => $name !== 'unverified.pdf', 'pages' => 1, 'evidence' => [['regions' => []]],
                 'hits' => ['Mari Maasikas' => in_array($name, ['scan.pdf', 'partial.pdf', 'unverified.pdf'], true) ? 1 : 0,
                     'Other file only' => 0],
             ]));
         });
-        $row = PiiRedaction::create(['document_id' => $doc->id, 'applied_by' => 'admin', 'plan' => $plan]);
+        $row = $this->authorized($doc, $plan);
         (new \App\Jobs\RedactDocument($row->id))->handle(app(Redactor::class));
         $this->assertSame(PiiRedaction::STATUS_PARTIAL, $row->refresh()->files_status, json_encode($row->log));
         foreach ($files as $name => $file) {
@@ -325,21 +430,14 @@ class PiiPipelineTest extends TestCase
         $this->assertCount(3, Storage::disk('r2')->allFiles(), 'Only two verified copies and the unrelated original');
     }
 
-    public function test_text_step_fails_and_rolls_back_when_a_form_survives(): void
+    public function test_incomplete_plan_cannot_modify_public_text(): void
     {
         $doc = $this->document();
-        $plan = [
-            'replacements' => [['subject_id' => 1, 'surface' => 'Maasikas', 'replacement' => 'M.', 'kind' => 'name']],
-            'files' => [], 'clear_ai_summary' => false,
-        ];
-        // "Maasikas" occurs in the file name as "M.Maasikas" — boundary replace handles it there,
-        // but simulate a leftover by making the plan's surface something that only partially matches.
-        $plan['replacements'][0]['surface'] = 'Mari Maasikas';
-        $doc->files->first()->update(['html' => '<p>Mari</p><p>Maasikas</p>']);
-        $redaction = PiiRedaction::create(['document_id' => $doc->id, 'applied_by' => 'admin', 'plan' => $plan]);
-        $ok = app(Redactor::class)->applyText($redaction);
-        $this->assertTrue($ok, 'html regenerated from contents; no leftover');
-        $this->assertStringNotContainsString('Maasikas', $doc->fresh()->files->first()->html);
+        $row = $this->authorized($doc, (new RedactionPlanner())->planFromStrings($doc, ['Mari Maasikas']));
+        $row->update(['plan' => array_replace($row->plan, ['files' => []])]);
+        app(Redactor::class)->execute($row);
+        $this->assertSame('failed', $row->fresh()->text_status);
+        $this->assertStringContainsString('Mari Maasikas', $doc->fresh()->files->first()->contents);
     }
 
     public function test_enqueue_redispatches_stale_redactions_once(): void

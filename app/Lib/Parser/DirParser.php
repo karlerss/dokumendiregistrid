@@ -2,30 +2,33 @@
 
 namespace App\Lib\Parser;
 
-class DirParser extends BaseParser
+use App\Application\Parsing\PersistTree;
+use App\Domain\Parsing\Attachment;
+
+class DirParser
 {
+    public function __construct(public string $path, private bool $standalone = false) {}
+
+    /** @return list<Attachment> */
+    public function trees(array $skip = []): array
+    {
+        $trees = [];
+        foreach (array_diff(scandir($this->path), ['.', '..', ...$skip]) as $item) {
+            $path = $this->path . '/' . $item;
+            if (is_link($path)) {
+                throw new \RuntimeException('Unexpected symbolic link in attachment directory.');
+            }
+            if (is_dir($path)) {
+                array_push($trees, ...(new self($path, $this->standalone))->trees());
+            } elseif (is_file($path)) {
+                $trees[] = FileParser::forPath($path, $this->standalone)->tree();
+            }
+        }
+        return $trees;
+    }
+
     public function parse(?int $parentId = null): array
     {
-        $skips = ['.', '..', 'mimetype', 'manifest.xml', 'message.json', 'message.html', 'header.txt'];
-        $files = [];
-        foreach (array_diff(scandir($this->path), $skips) as $item) {
-            $path = $this->path . '/' . $item;
-            if (is_dir($path)) {
-                $parser = new self($path);
-            } elseif (!is_file($path)) {
-                continue;
-            } elseif (strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'xml') {
-                // Container metadata is not an attachment.
-                if (!$parentId || !preg_match('/^signatures\d+\.xml$/i', $item)) {
-                    continue;
-                }
-                $parser = new SignatureParser($path);
-            } else {
-                $parser = FileParser::forPath($path);
-            }
-            array_push($files, ...$parser->parse($parentId));
-        }
-
-        return $files;
+        return app(PersistTree::class)->ingest($this->trees(), $parentId);
     }
 }

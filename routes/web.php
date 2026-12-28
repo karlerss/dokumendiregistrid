@@ -4,8 +4,11 @@ use App\Http\Controllers\DocumentAdminController;
 use App\Http\Controllers\FileSessionController;
 use App\Http\Controllers\MainController;
 use App\Http\Controllers\PiiController;
+use App\Http\Controllers\PipelineMonitorController;
 use App\Http\Controllers\PortalAccessController;
 use App\Http\Controllers\RecheckController;
+use App\Http\Controllers\ReviewOriginalController;
+use App\Http\Controllers\ReviewPublicationController;
 use App\Http\Controllers\SessionController;
 use App\Http\Controllers\SitemapsController;
 use App\Http\Controllers\TakedownController;
@@ -29,10 +32,16 @@ Route::middleware('can:submit-takedowns')->group(function () {
 Route::get('/eemaldamistaotlus/{takedownRequest}', [TakedownController::class, 'track'])->name('takedowns.track')->can('track-takedowns');
 
 Route::middleware('can:view-compliance')->group(function () {
+    Route::get('/dokumendid/{document}/originaalid/{revision}/{file}', ReviewOriginalController::class)
+        ->whereNumber('revision')->where('file', '-[1-9][0-9]*')->name('document.original');
+    Route::get('/dokumendid/{document}/failid/{file}/{version}', ReviewPublicationController::class)
+        ->whereNumber('document')->where('file', '-?[1-9][0-9]*')->where('version', '[a-f0-9]{64}')->name('document.publication');
+
     Route::get('/haldus/eemaldamistaotlused', [TakedownController::class, 'index'])->name('takedowns.index');
     Route::get('/haldus/eemaldamistaotlused/{takedownRequest}', [TakedownController::class, 'show'])->name('takedowns.show');
 
     Route::get('/haldus/kontroll', [RecheckController::class, 'index'])->name('recheck.index');
+    Route::get('/haldus/torustik', PipelineMonitorController::class)->name('pipeline.index');
 
     Route::get('/haldus/isikuandmed', [PiiController::class, 'index'])->name('pii.index');
     Route::get('/haldus/isikuandmed/{document}', [PiiController::class, 'show'])->name('pii.show');
@@ -67,6 +76,7 @@ Route::middleware('can:manage-portal')->group(function () {
     Route::post('/haldus/isikuandmed/{document}/naita', [PiiController::class, 'unhide'])->name('pii.unhide');
     Route::post('/haldus/isikuandmed/subjekt/{subject}', [PiiController::class, 'override'])->name('pii.override');
     Route::post('/haldus/isikuandmed/ekstraktsioon/{extraction}/uuesti', [PiiController::class, 'retry'])->name('pii.retry');
+    Route::post('/haldus/isikuandmed/ekstraktsioon/{extraction}/asi', [PiiController::class, 'matterOverride'])->name('pii.matterOverride');
     Route::post('/haldus/isikuandmed/hinnang/{assessment}/labivaadatud', [PiiController::class, 'acknowledge'])->name('pii.acknowledge');
     Route::post('/haldus/isikuandmed/redigeerimine/{redaction}/taasta', [PiiController::class, 'revert'])->name('pii.revert');
     Route::post('/haldus/isikuandmed/redigeerimine/{redaction}/failid-uuesti', [PiiController::class, 'retryFiles'])->name('pii.retryFiles');

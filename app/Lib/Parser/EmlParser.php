@@ -2,6 +2,7 @@
 
 namespace App\Lib\Parser;
 
+use App\Domain\Parsing\Attachment;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Str;
 use PhpMimeMailParser\Parser;
@@ -9,7 +10,7 @@ use PhpMimeMailParser\Parser;
 class EmlParser extends BaseParser
 {
 
-    public function parse(?int $parentId = null): array
+    public function tree(): Attachment
     {
         $p = new Parser();
         $p->setPath($this->path);
@@ -20,21 +21,17 @@ class EmlParser extends BaseParser
         $body = $html ?: nl2br(e($p->getMessageBody('text')));
         $result = (new DoclingParser($this->path))->extract($body);
 
-        $file = \App\Models\File::query()->create([
-            'location' => \App\Models\File::store($this->path),
-            'name' => basename($this->path),
-            'contents' => $result['contents'] ?? \Soundasleep\Html2Text::convert($body, ['ignore_errors' => true]),
-            'html' => $result['html'] ?? $html,
-            'parent_id' => $parentId,
-            'parsed_with' => self::class,
-        ]);
-
-        $dir = storage_path('temp/attachments_' . Str::random(10));
+        $dir = storage_path('temp/attachments_' . Str::random(32));
         $fs = new Filesystem();
-        $fs->ensureDirectoryExists($dir);
+        $fs->ensureDirectoryExists($dir, 0700);
         try {
             $p->saveAttachments($dir);
-            return [$file, ...(new DirParser($dir))->parse($file->id)];
+            $text = $result['contents'] ?? \Soundasleep\Html2Text::convert($body, ['ignore_errors' => true]);
+            return $this->attachment(
+                $text, $result['html'] ?? $html, (new DirParser($dir, $this->standalone))->trees(),
+                status: $result === null && trim($text) !== '' ? 'fallback' : null,
+                diagnostics: ['fallback' => $result === null],
+            );
         } finally {
             $fs->deleteDirectory($dir);
         }

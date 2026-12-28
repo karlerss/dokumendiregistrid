@@ -1,8 +1,8 @@
 # Modular document processing and redaction
 
-**Status** — Proposed backend work following the review of commit `e48e2ef` in
-[PR #3](https://github.com/karlerss/dokumendiregistrid/pull/3). The commands,
-tables and actions below describe the target design. UI work is out of scope.
+**Status** — Backend implemented following the review of commit `e48e2ef` in
+[PR #3](https://github.com/karlerss/dokumendiregistrid/pull/3). See the [operator guide](README.md#document-processing-and-personal-data)
+for deployment, commands and recovery. UI work is out of scope.
 
 The goal is to run any stage independently against known inputs, inspect its
 result and reuse it in a larger workflow. An operator should be able to OCR one
@@ -48,9 +48,10 @@ Relevant code includes [file replacement](app/Models/File.php),
   configured limit of 250,000. Split within files, budget for metadata and
   headings, and retain source offsets. Report incomplete coverage explicitly.
 - [Extractor](app/Lib/Pii/Extractor.php) combines selection, model requests,
-  merging, grounding, personal-code detection and persistence. Run deterministic
-  detectors independently of the model. Save each chunk response and its usage
-  so a later failure can be retried without repeating successful calls.
+  merging, grounding, personal-code detection and persistence. Use the model
+  alone for routine detection. Keep offline diagnostics opt-in and separate
+  from model assessments. Save each chunk response and its usage so a later
+  failure can be retried without repeating successful calls.
 - Give detection and planning the same inventory of content. Include filenames,
   signatures, message headers, HTML, Office comments and metadata currently
   read separately by [OriginalText](app/Lib/Pii/OriginalText.php). Distinguish
@@ -139,7 +140,9 @@ implementations such as `Rules`, `Grounding`, `PersonalCode`, `AiProvider` and
 | `RevertRedaction` | Active publication and authorized actor | Restored revision and audit record |
 
 Manual strings can go directly to planning without a model call. KEEP requires
-no generation. REMOVE follows its own irreversible, explicitly authorized
+no generation and releases a verified staged replacement automatically.
+A successful reviewer KEEP or REDACT also unhides a document refetched from
+a public registry recheck if the source remains public. REMOVE follows its own irreversible, explicitly authorized
 workflow. Prepare a preview before authorizing a redaction and bind the decision
 to that exact plan. Reject it if the revision or affected file set changes.
 
@@ -151,7 +154,6 @@ document 123 and attachment 456. The second uses authorized redaction 789.
 ```bash
 php artisan documents:parse 123
 php artisan documents:ocr 123 --file=456 --force
-php artisan pii:detect 123 --detector=personal-code
 php artisan pii:detect 123 --detector=llm
 php artisan pii:ground 123
 php artisan pii:assess 123
@@ -240,9 +242,9 @@ as a new original.
 3. **Separate parsing and OCR.** Reparse one stored file without a registry
    download or public write. Test short scans, mixed pages, nested mail, signed
    containers and unavailable converters.
-4. **Separate detection and assessment.** Run deterministic detectors with the
-   model offline. Replay stored model responses, preserve overrides and
-   reassess a specific extraction without model calls.
+4. **Separate detection and assessment.** Verify model-only detection
+   and test offline diagnostics separately. Replay stored model responses,
+   preserve overrides and reassess an extraction without model calls.
 5. **Unify decisions.** Route scheduled, batch, MCP, takedown and manual
    requests through the same eligibility and authorization checks. Confirm
    that a human KEEP survives the scheduled run for that revision.

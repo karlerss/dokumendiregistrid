@@ -6,9 +6,7 @@
 #   sudo systemctl enable --now docregistries-queue
 #   journalctl -u docregistries-queue -f
 #
-# Jobs are only ever *dispatched* by `pii:enqueue` (scheduler, once a minute)
-# and by admin buttons under /haldus/isikuandmed. The scheduler needs this
-# line in the app user's crontab:
+# Schedule dispatch and recovery once per minute in the app user's crontab.
 #
 #   * * * * * cd /var/www/dokumendiregistrid && /usr/bin/php artisan schedule:run >> /dev/null 2>&1
 #
@@ -30,7 +28,7 @@ ExecStart=/usr/bin/php artisan queue:work database --sleep=3 --tries=1 --timeout
 Restart=always
 RestartSec=10
 KillSignal=SIGTERM
-TimeoutStopSec=1830
+TimeoutStopSec=3660
 MemoryMax=1G
 Nice=10
 StandardOutput=journal

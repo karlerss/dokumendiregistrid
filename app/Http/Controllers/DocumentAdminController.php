@@ -43,7 +43,7 @@ class DocumentAdminController extends Controller
 
         return back()->with('success', match ($data['decision']) {
             ReviewItem::DECISION_REMOVE => 'Dokument eemaldati: failid, tekst ja isikuandmete read kustutati.',
-            ReviewItem::DECISION_REDACT => 'Redigeerimine on järjekorda pandud. Tekst asendatakse esimesena, failid seejärel.',
+            ReviewItem::DECISION_REDACT => 'Redigeerimine on järjekorda pandud. Tekst ja failid avaldatakse pärast kontrolli.',
             default => 'Otsus salvestati: dokument jääb alles.',
         });
     }

@@ -313,13 +313,13 @@ class MainController extends Controller
         $tempPath = $tempDir . '/' . $uploaded->getClientOriginalName();
         $uploaded->move($tempDir, $uploaded->getClientOriginalName());
 
-        $facts = ['file_id' => $file->id, 'name' => $file->name, 'key' => $file->location, 'new_name' => basename($tempPath)];
-        $file->replaceWith($tempPath);
-        app(AdminActions::class)->log($document, 'file_replaced', $facts);
+        try {
+            $file->replaceWith($tempPath);
+            app(AdminActions::class)->log($document, 'replacement_staged', ['file_id' => $file->id]);
+        } finally {
+            (new \Illuminate\Filesystem\Filesystem())->deleteDirectory($tempDir);
+        }
 
-        (new \Illuminate\Filesystem\Filesystem())->deleteDirectory($tempDir);
-
-        return back()->with('success', 'File replaced successfully');
+        return back()->with('success', 'Replacement staged for review');
     }
-
 }

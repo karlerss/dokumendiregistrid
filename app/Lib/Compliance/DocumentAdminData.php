@@ -2,6 +2,10 @@
 
 namespace App\Lib\Compliance;
 
+use App\Application\Documents\DocumentLock;
+use App\Application\Documents\ReviewOriginals;
+use App\Application\Documents\Revisions;
+use App\Application\Redaction\BuildRedactionPlan;
 use App\Lib\Pii\Assessor;
 use App\Lib\Pii\Contexts;
 use App\Lib\Pii\Extractor;
@@ -11,6 +15,7 @@ use App\Lib\Pii\RedactionPlanner;
 use App\Lib\Pii\Rules;
 use App\Models\ComplianceAction;
 use App\Models\Document;
+use App\Models\DocumentRevision;
 use App\Models\DocumentStatusChange;
 use App\Models\PiiAssessment;
 use App\Models\PiiRedaction;
@@ -28,14 +33,33 @@ class DocumentAdminData
 {
     public function for(Document $document): array
     {
+        // Preparing a review may initialise a revision. While a worker owns it,
+        // keep the viewer available without presenting an unchecked assessment.
+        $review = app(DocumentLock::class)->run($document->id, fn() => $this->review($document), wait: false);
+        return [
+            'busy' => $review === false,
+            'originals' => app(ReviewOriginals::class)->forViewer($document),
+        ] + ($review ?: []);
+    }
+
+    private function review(Document $document): array
+    {
         $document->loadMissing(['organisation', 'files.signatures', 'remoteState']);
 
         $extraction = Assessor::latestUsableExtraction($document);
         $subjects = $extraction ? $extraction->subjects()->orderBy('id')->get() : collect();
-        $assessment = $extraction ? PiiAssessment::query()->where('extraction_id', $extraction->id)->latest('id')->first() : null;
+        $assessment = Assessor::currentAssessment($document);
         $redactions = $document->piiRedactions()->latest('id')->get();
         $active = $redactions->first(fn(PiiRedaction $r) => $r->isActive() || $r->isInProgress());
-        $plan = $assessment && !$active ? (new RedactionPlanner())->plan($document, $assessment, $subjects) : null;
+        $plan = null;
+        if ($assessment && !$active && !$extraction->hasPartialEvidence()) {
+            $revision = app(Revisions::class)->current($document);
+            try {
+                $plan = app(BuildRedactionPlan::class)->run($revision, $assessment);
+            } catch (DecisionException) {
+                // Incomplete or empty previews cannot be authorized.
+            }
+        }
 
         return [
             'item' => ReviewItem::where('document_id', $document->id)->latest('id')->first(),
@@ -51,7 +75,7 @@ class DocumentAdminData
                 'redactions' => $redactions,
                 'active' => $active,
                 'plan' => $plan,
-                'preview' => $plan ? self::preview($document, $plan) : null,
+                'preview' => $plan ? self::preview($revision, $plan) : null,
                 'contexts' => Contexts::LABELS,
                 'flagLabels' => Flags::LABELS,
                 'flagged' => Extractor::isFlagged($document),
@@ -65,11 +89,11 @@ class DocumentAdminData
      *
      * @return array<int, array{file: string, surface: string, before: string, after: string}>
      */
-    public static function preview(Document $document, array $plan): array
+    public static function preview(DocumentRevision $revision, array $plan): array
     {
         $out = [];
-        foreach ($document->files as $file) {
-            $text = (string)$file->contents;
+        foreach (Revisions::textFiles($revision, $plan['content_id']) as $file) {
+            $text = (string)$file['contents'];
             if ($text === '') {
                 continue;
             }
@@ -80,7 +104,7 @@ class DocumentAdminData
                     $start = max(0, $pos - 60);
                     $before = mb_strcut($text, $start, min(mb_strlen($m[0][0]) + 120, strlen($text) - $start));
                     $after = RedactionPlanner::replaceAll($before, $plan['replacements']);
-                    $out[] = ['file' => $file->name, 'surface' => $r['surface'], 'before' => $before, 'after' => $after];
+                    $out[] = ['file' => $file['name'], 'surface' => $r['surface'], 'before' => $before, 'after' => $after];
                 }
             }
         }

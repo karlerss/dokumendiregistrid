@@ -2,6 +2,7 @@
 
 namespace App\Lib;
 
+use App\Models\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -30,11 +31,12 @@ class CdnPurge
     {
         $urls = array_values(array_unique(array_map([self::class, 'url'], array_filter($keys))));
         $result = ['purged' => [], 'failed' => [], 'skipped' => false];
-        if ($urls === []) {
+        // Local publications are served directly with no-store. There is no edge cache.
+        if ($urls === [] || File::usesLocalPublication()) {
             return $result;
         }
         if (!$this->configured()) {
-            Log::warning('CDN purge skipped: CLOUDFLARE_ZONE_ID/CLOUDFLARE_API_TOKEN not set', ['urls' => $urls]);
+            Log::warning('CDN purge skipped: CLOUDFLARE_ZONE_ID/CLOUDFLARE_API_TOKEN not set', ['count' => count($urls)]);
             return ['skipped' => true] + $result;
         }
 
@@ -52,7 +54,7 @@ class CdnPurge
                 array_push($result['purged'], ...$batch);
             } else {
                 array_push($result['failed'], ...$batch);
-                Log::error('CDN purge failed', ['urls' => $batch, 'status' => $response?->status(), 'body' => mb_substr((string)$response?->body(), 0, 500)]);
+                Log::error('CDN purge failed', ['count' => count($batch), 'status' => $response?->status()]);
             }
         }
         return $result;

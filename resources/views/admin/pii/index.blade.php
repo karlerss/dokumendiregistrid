@@ -5,7 +5,10 @@
 @section('content')
     <div class="px-4">
         <div class="w-full">
-            <h1 class="text-3xl mb-4 font-bold">Isikuandmed</h1>
+            <div class="flex flex-wrap gap-3 items-center mb-4">
+                <h1 class="text-3xl font-bold">Isikuandmed</h1>
+                <a class="text-sm underline text-blue-700" href="{{ route('pipeline.index') }}">Töötlemise ülevaade</a>
+            </div>
 
             @if(session('success'))
                 <div class="mb-4"><x-bladewind.alert type="success">{{ session('success') }}</x-bladewind.alert></div>
@@ -260,6 +263,9 @@
                                         · {{ \Illuminate\Support\Str::limit($doc->series, 50) }}
                                         · <a class="underline" href="{{ route('document', ['document' => $doc->id]) }}">leht</a>
                                     </div>
+                                    @if($matter = $a->extraction?->effectiveMatter())
+                                        <div class="text-xs text-gray-600">{{ $matter }} @if($a->extraction->matterOverride?->matter) · parandatud @endif</div>
+                                    @endif
                                     @if($a->extraction?->summary)
                                         <div class="text-xs text-gray-600 mt-1">{{ $a->extraction->summary }}</div>
                                     @endif

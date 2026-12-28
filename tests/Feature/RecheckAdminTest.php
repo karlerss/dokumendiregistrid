@@ -204,7 +204,13 @@ class RecheckAdminTest extends TestCase
         $this->assertStringContainsString('AvTS § 35 lg 1 p 12', $item->decision_reason);
     }
 
-    public function test_refetch_downloads_files_again_and_unhides(): void
+    public static function recheckDecisions(): array
+    {
+        return [['keep', false], ['redact', false], ['keep', true]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('recheckDecisions')]
+    public function test_refetch_unhides_only_on_approved_release_while_public(string $decision, bool $restrictedAgain): void
     {
         Storage::fake('r2');
         $doc = $this->doc(['url' => 'https://adr.rik.ee/som/dokument/18270648', 'original_id' => '18270648', 'visible' => false]);
@@ -220,10 +226,26 @@ class RecheckAdminTest extends TestCase
         $this->asAdmin()->post(route('recheck.refetch', $change))->assertRedirect();
 
         $doc = $doc->fresh();
-        $this->assertTrue($doc->visible);
+        $this->assertFalse($doc->visible);
+        $this->assertSame(0, $doc->files()->count());
+        $this->assertEmpty(Storage::disk('r2')->allFiles());
+        $this->assertNotEmpty(Storage::disk('r2_private')->allFiles());
+        if ($restrictedAgain) {
+            $this->change($doc, ['to_status' => 'restricted']);
+        }
+        app(\App\Lib\Compliance\Decider::class)->execute($doc->reviewItems()->sole(), $decision, 'Reviewed', null, 'reviewer',
+            $decision === 'redact' ? ['strings' => ['tekst']] : []);
+        $this->assertSame(!$restrictedAgain, $doc->fresh()->visible);
         $this->assertGreaterThan(0, $doc->files()->count());
         $this->assertSame('leping.txt', $doc->files()->first()->name);
-        $this->assertStringContainsString('Lepingu tekst', $doc->fresh()->file_contents);
+        if ($decision === 'redact') {
+            $this->assertStringNotContainsString('Lepingu tekst', $doc->fresh()->file_contents);
+            $file = $doc->files()->first();
+            Storage::disk('r2')->assertMissing($file->location);
+            $this->assertStringNotContainsString('Lepingu tekst', Storage::disk('r2')->get($file->redacted_location));
+        } else {
+            $this->assertStringContainsString('Lepingu tekst', $doc->fresh()->file_contents);
+        }
         $this->assertSame(DocumentStatusChange::ACTION_REFETCHED, $change->fresh()->action);
     }
 

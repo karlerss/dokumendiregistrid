@@ -148,7 +148,11 @@ class ReviewQueue
      */
     public function reopenAfterFailedRedaction(PiiRedaction $redaction): ?ReviewItem
     {
-        $item = ReviewItem::query()
+        $origin = $redaction->decision?->review_item_id;
+        if (!$origin || $redaction->decision->superseded_at) {
+            return null;
+        }
+        $item = ReviewItem::query()->whereKey($origin)
             ->where('document_id', $redaction->document_id)
             ->where('status', ReviewItem::STATUS_DECIDED)
             ->where('decision', ReviewItem::DECISION_REDACT)
@@ -167,7 +171,7 @@ class ReviewQueue
                 'actor' => 'queue',
                 'result' => array_filter([
                     'redaction_id' => $redaction->id,
-                    'leftover' => array_column($failure['leftover'] ?? [], 'surface') ?: null,
+                    'leftover_count' => count($failure['leftover'] ?? []),
                     'error' => $failure['error'] ?? null,
                 ]),
             ]);

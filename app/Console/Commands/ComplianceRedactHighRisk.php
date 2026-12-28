@@ -43,7 +43,7 @@ class ComplianceRedactHighRisk extends Command
             (bool)$this->option('include-reviewed'), (int)$this->option('limit'));
         $counts = $result['counts'];
 
-        $this->table(['Dokument', 'Pealkiri', 'Tase', 'Asendusi', 'Failid', 'Tulemus'], $result['rows']);
+        $this->table(['Dokument', 'Versioon', 'Tase', 'Asendusi', 'Failid', 'Tulemus'], $result['rows']);
         $this->info(sprintf('%s: %d redigeeritakse, %d jäetud vahele, %d vigu. Põhjus: „%s“',
             $apply ? 'Tehtud' : 'Kuivkäivitus (midagi ei muudetud; lisa --apply)',
             $counts['redact'], $counts['skipped'], $counts['failed'], $reason));

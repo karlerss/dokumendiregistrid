@@ -32,9 +32,9 @@ Decisions taken (2026-09-27):
 - The 310 documents hidden by the September migration stay hidden and are not
   processed. Selection is *flagged and visible*. An admin can still start
   extraction for any single document from its page.
-- Detection is one structured LLM call per document (JSON schema, strict), not
-  NER or regex. Every string the model returns is verified verbatim against the
-  document before it is stored; unverified strings are dropped and logged.
+- Detection uses the configured model alone, with one structured response per
+  chunk. Grounding verifies the reported strings against the source text and
+  retains unverified evidence for review.
 - Redaction produces new copies; originals move to a private bucket and the
   redaction is revertible.
 
@@ -78,12 +78,12 @@ Implemented as planned with §8's decisions, plus these deviations and facts:
 - PDF redaction uses Tesseract on scanned and mixed pages and verifies the
   saved copy before publication. Cross-document lookups were dropped by decision.
 
-**Prod prerequisites before first use**: R2 API token with access to
-`adr-docs-private` (the current token is scoped to `adr-docs` only), valid
-`OPENAI_SECRET`, `OPENAI_MODEL`, `pip3 install pymupdf`, the queue unit, the
+**Production prerequisites** include R2 access to both buckets, a configured
+model provider (OpenAI API or [Codex CLI](README.md#codex-cli-driver)), the
+[redaction dependencies](README.md#rollout), the queue unit and the scheduler
 crontab line.
 
-## 0. What exists today
+## 0. Baseline when the plan was written
 
 - `document_remote_states.personal_data_restriction` (from the re-check daemon)
   is the selection signal. No document has ever been hidden by hand
@@ -112,13 +112,13 @@ crontab line.
 
 | item | why | action |
 |---|---|---|
-| LLM model + config | `gpt-4o` is hard-coded; extraction needs a current model, large context, strict schema | `OPENAI_MODEL` env, default to a current model; `PII_MAX_INPUT_CHARS` for chunking |
+| LLM model + config | Extraction needs structured responses for every chunk | `AI_DRIVER=codex` defaults to `gpt-6-luna`. `PII_MODEL` overrides the driver model. `PII_MAX_INPUT_CHARS` bounds each user prompt. |
 | PII worker service | continuous extraction + assessment + queued redaction steps, independent of the re-check daemon so LLM latency never slows checks | `deploy/docregistries-pii.service`, runs `pii:worker` in a loop (sleep 60 s when idle); heartbeat like the re-check daemon |
 | PyMuPDF | true PDF redaction (removes glyphs and image regions, not an overlay) | `pip3 install pymupdf` on prod; `app/Lib/Pii/bin/redact_pdf.py` |
 | LibreOffice | DOCX/RTF/XLSX → PDF so they can be redacted with the same script | already installed (`/usr/bin/soffice`) |
 | Tesseract | locate and verify text in scanned regions | install Estonian and English language data on the queue worker |
 | Private storage | withheld originals must stop being publicly fetchable; the whole bucket is public | second R2 bucket `adr-docs-private` + `r2_private` disk (no public domain). Redacted copies go to the public bucket under a new random key |
-| Cost guard | one call per document; must not run away when the selection grows | per-document token accounting; `PII_DAILY_TOKEN_CAP` env; worker pauses extraction when the cap is hit and the admin page shows it |
+| Cost guard | Large documents can require several calls | The worker checks `PII_DAILY_TOKEN_CAP` before each new routine model call and reuses completed chunks after interruptions. |
 | Prompt/rule versioning | results must be reproducible; version bumps must re-run automatically | `prompt_version`, `schema_version`, `rules_version` columns; the worker re-extracts / re-assesses whatever is behind the current version |
 | Worker health | a dead worker must be noticed | heartbeat row; `app:recheck-health` (already hourly) gains a check for the PII worker |
 
@@ -216,7 +216,11 @@ once the text is anonymised; sensitivity plus re-identification is not.
   `original_withheld` (bool).
 - `documents`: `redacted_at` (nullable). Public pages show a short notice when set.
 
-## 3. Worker (`pii:worker`, systemd)
+## 3. Original worker proposal
+
+The [scheduled queue jobs](README.md#scheduled-work-and-recovery) supersede
+the proposed `pii:worker` loop below. See [extraction details](#extraction-details)
+for the current model and verification steps.
 
 One loop, in priority order, each pass bounded:
 
@@ -239,20 +243,12 @@ and no pii_extractions row with (prompt_version = current, status in (done, need
 
 ### Extraction details
 
-Input assembly per document, in this order:
-
-1. Metadata block: organisation, type, function, series, title, `to`,
-   `responsible`, registration date, dossier.
-2. File list: every `files.name` (names carry initials and full names).
-3. Signatures: name + personal code + time per ASiC-E file.
-4. Each file's `contents` (plain text; `html` is not sent). Files with < 50
-   characters of text are listed by name only. Duplicate file bodies (same
-   hash) are sent once and referenced.
-
-Sizing: above `PII_MAX_INPUT_CHARS`, split per file into chunks that each repeat
-the metadata block, call once per chunk, merge subjects by personal code, then
-by normalised name. Documents whose PDFs all have empty text but non-trivial
-size are marked `needs_ocr` and not sent.
+The scheduler, admin requests and detection commands use `llm` by default.
+Detection sends document metadata, file names, text from bodies, HTML and
+pages, signatures and other extracted text to the configured model. Each
+chunk fits within `PII_MAX_INPUT_CHARS`, including headings. Chunks can
+overlap to preserve names at boundaries. A short introduction from the
+same file can supply context for later chunks.
 
 Prompt (system): the context and role definitions from §4 with Estonian
 public-sector conventions spelled out (officials' work contact is public;
@@ -262,18 +258,35 @@ agreements may be minors); the flag definitions with the re-identification vs
 sensitivity distinction; the instruction to copy surface forms *exactly*,
 including inflected forms and forms inside file names; the instruction to put
 companies and public bodies under `legal_entities`, never under `subjects`.
-Stored in `resources/prompts/pii_extract_v1.md` and versioned.
+`Extractor::PROMPT_VERSION` selects `resources/prompts/pii_extract_v4.md`.
+Version 4 asks the model to check individual recipients in long address
+lists, including people identified solely by an email address. Shared
+mailboxes, community aliases, institutional addresses and administrative
+references stay outside personal identifiers. The model reviews abbreviated
+and inflected forms together and checks repeated OCR text for garbled
+copies of the same address.
 
-Post-processing (all in PHP):
+The model classifies the underlying proceeding and separately records the
+capacity and role of each participant. For example, an official requesting
+information for a municipality remains an official. An oversight inquiry
+seeking evidence remains part of the supervision proceeding. Sensitivity
+and re-identification flags are evaluated for each affected person.
 
-- Grounding: every surface form and identifier value is searched (case-sensitive,
-  whitespace-normalised) across body texts, `html` stripped of tags, title, `to`,
-  `responsible`, file names and signatures. Found ones are stored with their
-  locations; missing ones go to `unverified_forms`.
-- Personal codes: checksum validation; a regex sweep of all text for valid codes
-  the model did not attribute produces a subject with `context = UNKNOWN`,
-  `name = null`, so nothing with a code slips through unseen.
-- Merge subjects across chunks and across repeated files.
+After detection, PHP performs these checks.
+
+- Merge matching subjects across chunks and flag ambiguous identities for review.
+- Verify reported forms and identifiers against the source text, preserving
+  case and normalising whitespace. Record unmatched forms in
+  `unverified_forms` and mark unmatched identifiers as unverified.
+- Validate the checksum and source occurrence of reported personal codes.
+  Model omissions can remain undetected. Page coverage, assessment and
+  verification of redacted output still apply.
+
+The `personal-code` and `contacts` detectors are optional
+[offline diagnostics](README.md#private-analysis). Select them explicitly
+for detection and grounding. Including either detector, even alongside
+`llm`, yields partial evidence that cannot authorize assessment-based
+redaction. Default grounding excludes saved diagnostic results.
 
 ## 4. Assessment rules (`App\Lib\Pii\Rules`)
 

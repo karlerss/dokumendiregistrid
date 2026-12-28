@@ -204,8 +204,12 @@
 
     {{-- 4. Personal data ------------------------------------------------- --}}
     <section class="border border-gray-300 rounded p-4" id="isikuandmed">
-        <div class="flex items-center gap-2 mb-2">
+        <div class="flex flex-wrap items-center gap-2 mb-2">
             <h2 class="text-lg font-bold">Isikuandmed</h2>
+            @if(!empty($admin['originals']))
+                <a class="text-sm underline text-blue-700" href="#originaalid">Originaalfailid</a>
+            @endif
+            <a class="text-sm underline text-blue-700" href="{{ route('pipeline.index', ['document' => $document->id, 'state' => 'all']) }}">Töötlemise ülevaade</a>
             @if($assessment)
                 <x-bladewind.tag :label="$assessment->bandLabel()" :color="$assessment->bandColor()"/>
                 <span>{{ $assessment->recommendationLabel() }}</span>
@@ -237,9 +241,32 @@
 
         @if($ex = $pii['extraction'])
             <details class="mb-2">
-                <summary class="cursor-pointer text-gray-600">Dokument mudeli järgi</summary>
+                <summary class="cursor-pointer text-gray-600">Dokumendi analüüs · {{ $ex->effectiveMatter() }}</summary>
                 <div class="mt-1 space-y-1">
-                    <div><span class="text-gray-500">Asi:</span> {{ $ex->matter }}</div>
+                    <div><span class="text-gray-500">Asja liik mudeli järgi</span> {{ $ex->matter }}</div>
+                    @if($change = $ex->matterOverride)
+                        <div class="text-xs text-gray-600">
+                            {{ $change->old_matter }} → {{ $change->matter ?? 'taastatud mudeli valik' }}
+                            · {{ $change->actor }} · {{ $change->created_at->format('d.m.Y H:i') }} · {{ $change->note }}
+                        </div>
+                    @endif
+                    @can('manage-portal')
+                        @if($ex->content_id && $ex->full_run && $ex->isDone())
+                            <form method="post" action="{{ route('pii.matterOverride', $ex) }}" class="flex flex-wrap gap-2 items-center text-xs">
+                                @csrf
+                                <label>Asja liik
+                                    <select name="matter_override" class="border rounded px-1 py-1 max-w-[200px]">
+                                        <option value="">Mudeli valik</option>
+                                        @foreach(\App\Lib\Pii\Schema::MATTERS as $matter)
+                                            <option value="{{ $matter }}" @selected($ex->matterOverride?->matter === $matter)>{{ $matter }}</option>
+                                        @endforeach
+                                    </select>
+                                </label>
+                                <input name="matter_note" class="border rounded px-1 py-1" placeholder="Põhjendus" aria-label="Asja liigi muutmise põhjendus" maxlength="500" required>
+                                <button class="underline text-blue-700">Salvesta asja liik</button>
+                            </form>
+                        @endif
+                    @endcan
                     <div><span class="text-gray-500">Kokkuvõte:</span> {{ $ex->summary }}</div>
                     <div><span class="text-gray-500">Avalik huvi:</span> {{ $ex->public_interest }} — {{ $ex->public_interest_reason }}</div>
                     <div><span class="text-gray-500">Märgised:</span>
@@ -266,19 +293,26 @@
                         @if($s->personal_code) <span class="font-mono text-xs">{{ $s->personal_code }}</span> @endif
                         <span class="text-gray-500">{{ $s->role }} {{ $s->organisation }}</span>
                         @can('manage-portal')
-                            <form method="post" action="{{ route('pii.override', $s) }}" class="ml-auto">@csrf
-                                <select name="context_override" class="border rounded px-1 py-1 text-xs max-w-[200px]" onchange="this.form.submit()">
+                            <form method="post" action="{{ route('pii.override', $s) }}" class="ml-auto flex flex-wrap items-center gap-1">@csrf
+                                <select name="context_override" aria-label="Isiku kontekst" class="border rounded px-1 py-1 text-xs max-w-[200px]">
                                     @foreach($pii['contexts'] as $k => $l)
                                         <option value="{{ $k }}" @selected($s->effectiveContext() === $k)>{{ $l }}</option>
                                     @endforeach
                                 </select>
-                                <input type="hidden" name="override_note" value="{{ $s->override_note }}">
+                                <input name="override_note" aria-label="Konteksti muutmise põhjus" placeholder="Põhjendus" maxlength="500" class="border rounded px-1 py-1 text-xs">
+                                <button class="underline text-xs">Salvesta</button>
                             </form>
                         @else
                             <span>{{ $s->effectiveContextLabel() }}</span>
                         @endcan
                     </div>
-                    @if($s->context_override)<div class="text-xs text-orange-700">muudetud (mudel: {{ $pii['contexts'][$s->context] ?? $s->context }})</div>@endif
+                    @if($s->context_override)
+                        <div class="text-xs text-orange-700">
+                            Mudeli hinnang oli {{ $pii['contexts'][$s->context] ?? $s->context }}.
+                            {{ $s->overridden_by }} · {{ $s->overridden_at?->format('d.m.Y H:i') }}
+                            @if($s->override_note) · {{ $s->override_note }} @endif
+                        </div>
+                    @endif
                     <div class="text-xs text-gray-500">
                         @foreach($s->surface_forms ?? [] as $f) <span class="font-mono">{{ $f['text'] }}</span>@if(!$loop->last), @endif @endforeach
                         @foreach($s->identifiers ?? [] as $id) · <span class="{{ empty($id['verified']) ? 'line-through text-red-600' : '' }}">{{ $id['type'] }} {{ $id['value'] }}</span> @endforeach

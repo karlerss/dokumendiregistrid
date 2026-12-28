@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Application\Assessment\MatterOverrides;
+use App\Application\Assessment\Overrides;
 use App\Models\ComplianceAction;
 use App\Jobs\RedactBandsBatch;
 use App\Jobs\RemoveFailedRedactions;
@@ -27,6 +29,7 @@ use App\Models\PiiExtraction;
 use App\Models\PiiRedaction;
 use App\Models\PiiSubject;
 use App\Models\ReviewItem;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -54,7 +57,7 @@ class PiiController extends Controller
         } else {
             $assessments = (clone $base)
                 ->select('pii_assessments.*')
-                ->with(['document.organisation', 'extraction.subjects', 'document.piiRedactions'])
+                ->with(['document.organisation', 'extraction.subjects', 'extraction.matterOverride', 'document.piiRedactions'])
                 ->orderByRaw("case pii_assessments.band when 'HIGH' then 0 when 'WARN' then 1 else 2 end")
                 ->orderByDesc('pii_assessments.id')
                 ->paginate(50)
@@ -62,7 +65,7 @@ class PiiController extends Controller
         }
 
         $bandCounts = PiiAssessment::query()
-            ->whereIn('id', PiiAssessment::query()->selectRaw('max(id)')->groupBy('document_id'))
+            ->whereIn('id', $this->latestAssessmentIds())
             // Removed documents have nothing left to review.
             ->whereHas('document', fn($q) => $q->whereNull('removed_at'))
             // Only what still needs reviewing: the per-band figures count unreviewed assessments.
@@ -92,7 +95,8 @@ class PiiController extends Controller
             'failures' => $failures,
             'inProgress' => $inProgress,
             'lia' => $assessments
-                ? $assessments->getCollection()->mapWithKeys(fn(PiiAssessment $a) => [$a->document_id => $a->document ? (new LegitimateInterest())->assess($a->document) : null])
+                ? $assessments->getCollection()->mapWithKeys(fn(PiiAssessment $a) => [$a->document_id => $a->document
+                    ? (new LegitimateInterest())->assess((clone $a->document)->setRelation('latestPiiAssessment', $a)) : null])
                 : collect(),
             'failedRedactions' => $failedRedactions,
             'failedRedactionCount' => $failedRedactionCount,
@@ -116,6 +120,15 @@ class PiiController extends Controller
         ]);
     }
 
+    // A diagnostic run or a result from a previous prompt must not replace the
+    // model assessment in the review list, totals, or filtered batch actions.
+    private function latestAssessmentIds(): Builder
+    {
+        return PiiAssessment::query()->selectRaw('max(id)')
+            ->whereHas('extraction', fn($q) => $q->currentVersion()->where('full_run', true)->whereNull('superseded_at'))
+            ->groupBy('document_id');
+    }
+
     /**
      * The list's filters: the latest assessment per document, narrowed by
      * the query (or form) parameters. Shared by the list and the
@@ -135,7 +148,7 @@ class PiiController extends Controller
         $redacted = $request->get('redacted'); // 1 | 0 | null
 
         // Latest assessment per document.
-        $latestIds = PiiAssessment::query()->selectRaw('max(id)')->groupBy('document_id');
+        $latestIds = $this->latestAssessmentIds();
 
         $base = PiiAssessment::query()
             ->whereIn('pii_assessments.id', $latestIds)
@@ -147,7 +160,7 @@ class PiiController extends Controller
             ->when($review === 'reviewed', fn($q) => $q->whereNotNull('pii_assessments.reviewed_at'))
             ->when($orgId, fn($q) => $q->where('documents.organisation_id', $orgId))
             ->when($series, fn($q) => $q->where('documents.series', $series))
-            ->when($matter, fn($q) => $q->whereExists(fn($s) => $s->selectRaw('1')->from('pii_extractions')->whereColumn('pii_extractions.id', 'pii_assessments.extraction_id')->where('matter', $matter)))
+            ->when($matter, fn($q) => $q->whereHas('extraction', fn($s) => $s->whereEffectiveMatter($matter)))
             ->when($flag, fn($q) => $q->whereExists(fn($s) => $s->selectRaw('1')->from('pii_extractions')->whereColumn('pii_extractions.id', 'pii_assessments.extraction_id')->where('flags', 'like', '%"' . $flag . '"%')))
             ->when($context, fn($q) => $q->whereExists(fn($s) => $s->selectRaw('1')->from('pii_subjects')->whereColumn('pii_subjects.extraction_id', 'pii_assessments.extraction_id')->where(fn($w) => $w->where('context_override', $context)->orWhere(fn($x) => $x->whereNull('context_override')->where('context', $context)))))
             ->when($redacted === '1', fn($q) => $q->whereNotNull('documents.redacted_at'))
@@ -223,16 +236,18 @@ class PiiController extends Controller
             'reason' => 'required|string|max:2000',
             'reference' => 'nullable|string|max:255',
         ]);
-        $count = FailedRedactionRemoval::query()->count();
+        $selection = app(FailedRedactionRemoval::class)->selection();
+        $count = count($selection);
         if (!$count) {
             return back()->with('error', 'Ebaõnnestunud redigeerimisi pole.');
         }
 
-        RemoveFailedRedactions::dispatch(trim($data['reason']), $data['reference'] ?? null, actor: AdminActions::actor());
+        RemoveFailedRedactions::dispatch(trim($data['reason']), $data['reference'] ?? null,
+            actor: AdminActions::actor(), selection: $selection);
         ComplianceAction::create([
             'effect' => 'batch_removal_requested',
             'actor' => AdminActions::actor(),
-            'result' => ['reason' => trim($data['reason']), 'reference' => $data['reference'] ?? null, 'documents' => $count],
+            'result' => ['reason' => trim($data['reason']), 'reference' => $data['reference'] ?? null, 'documents' => $count, 'selection' => $selection],
         ]);
 
         return back()->with('success', "Ebaõnnestunud redigeerimisega dokumentide ($count) eemaldamine on järjekorras. "
@@ -243,6 +258,21 @@ class PiiController extends Controller
     public function show(Document $document)
     {
         return redirect()->to(route('document', ['document' => $document->id]) . '#isikuandmed');
+    }
+
+    public function matterOverride(Request $request, PiiExtraction $extraction, MatterOverrides $overrides)
+    {
+        $data = $request->validate([
+            'matter_override' => ['present', 'nullable', 'string', 'in:' . implode(',', Schema::MATTERS)],
+            'matter_note' => ['required', 'string', 'max:500'],
+        ]);
+        try {
+            $overrides->record($extraction, $data['matter_override'], AdminActions::actor(), $data['matter_note']);
+        } catch (DecisionException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        return back()->with('success', 'Asja liik on salvestatud.');
     }
 
     /** Before/after snippets around each replacement, for the preview. */
@@ -257,7 +287,7 @@ class PiiController extends Controller
 
     public function retry(PiiExtraction $extraction)
     {
-        $extraction->forceFill(['status' => PiiExtraction::STATUS_PENDING, 'attempts' => 0, 'queued_at' => now(), 'error' => null, 'requested_by' => PiiExtraction::REQUESTED_BY_ADMIN])->save();
+        $extraction = Extractor::retry($extraction);
         ExtractDocumentPii::dispatch($extraction->id);
         return back()->with('success', 'Ekstraktsioon pannakse uuesti järjekorda.');
     }
@@ -265,22 +295,14 @@ class PiiController extends Controller
     public function override(Request $request, PiiSubject $subject)
     {
         $data = $request->validate([
-            'context_override' => ['nullable', 'string', 'in:' . implode(',', Contexts::ALL)],
+            'context_override' => ['present', 'nullable', 'string', 'in:' . implode(',', Contexts::ALL)],
             'override_note' => ['nullable', 'string', 'max:500'],
         ]);
-        $override = $data['context_override'] ?: null;
-        if ($override === $subject->context) {
-            $override = null; // same as the model's answer: no override needed
+        try {
+            app(Overrides::class)->correct($subject, $data['context_override'] ?? null, AdminActions::actor(), $data['override_note'] ?? null);
+        } catch (DecisionException $e) {
+            return back()->with('error', $e->getMessage());
         }
-        $subject->forceFill([
-            'context_override' => $override,
-            'override_note' => $data['override_note'] ?? null,
-            'overridden_by' => AdminActions::actor(),
-            'overridden_at' => now(),
-        ])->save();
-
-        // Cheap and pure: recompute right away rather than waiting for the worker.
-        (new Assessor())->assess($subject->document);
 
         return back()->with('success', 'Kontekst salvestatud ja hinnang uuendatud.');
     }
@@ -298,7 +320,7 @@ class PiiController extends Controller
      */
     public function redact(Request $request, Document $document, AdminActions $admin)
     {
-        $assessment = $document->latestPiiAssessment;
+        $assessment = Assessor::currentAssessment($document);
         $reason = trim((string)$request->input('reason'))
             ?: 'Isikuandmete hinnangu plaan rakendati /haldus/isikuandmed kaudu' . ($assessment ? " (hinnang {$assessment->band})." : '.');
         try {
@@ -324,6 +346,7 @@ class PiiController extends Controller
         if ($redaction->isReverted() || $redaction->text_status !== PiiRedaction::STATUS_APPLIED) {
             return back()->with('error', 'Failide sammu saab korrata ainult kehtival redigeerimisel, mille tekstisamm õnnestus.');
         }
+        $redaction->decision?->update(['outcome' => 'retry_requested']);
         $redaction->files_status = PiiRedaction::STATUS_PENDING;
         $redaction->appendLog('file', 'retry_requested', []);
         $redaction->save();
@@ -334,20 +357,21 @@ class PiiController extends Controller
 
     public function revert(PiiRedaction $redaction)
     {
-        if ($redaction->isReverted()) {
+        if (!$redaction->isActive() || $redaction->isInProgress() || $redaction->document->activePiiRedaction()?->id !== $redaction->id) {
             return back()->with('error', 'Juba taastatud.');
         }
-        RevertRedaction::dispatch($redaction->id, AdminActions::actor());
-        $admin = app(AdminActions::class);
-        $admin->log($redaction->document, 'redaction_reverted', ['redaction_id' => $redaction->id]);
-        $admin->reopen($redaction->document, ReviewItem::DECISION_REDACT, "redigeerimine #{$redaction->id} taastati");
+        \Illuminate\Support\Facades\DB::transaction(function () use ($redaction) {
+            $redaction->update(['revert_requested_at' => now(), 'revert_requested_by' => AdminActions::actor()]);
+            app(AdminActions::class)->log($redaction->document, 'revert_requested', ['redaction_id' => $redaction->id]);
+            RevertRedaction::dispatch($redaction->id, AdminActions::actor())->afterCommit();
+        });
         return back()->with('success', 'Taastamine on järjekorda pandud.');
     }
 
     public function hide(Document $document)
     {
         $document->update(['visible' => false]);
-        $document->latestPiiAssessment?->review(PiiAssessment::REVIEW_HIDDEN, AdminActions::actor());
+        Assessor::currentAssessment($document)?->review(PiiAssessment::REVIEW_HIDDEN, AdminActions::actor());
         app(AdminActions::class)->log($document, 'hidden', ['via' => 'isikuandmed']);
         return back()->with('success', 'Dokument peidetud.');
     }

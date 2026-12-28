@@ -33,7 +33,7 @@ class PiiExtractTakedowns extends Command
                 continue;
             }
             if ($this->option('dry-run')) {
-                $needed = !$takedown->document->isRemoved() && !\App\Lib\Pii\Assessor::latestUsableExtraction($takedown->document);
+                $needed = $check->needed($takedown->document, dryRun: true);
                 $needed ? $queued++ : $skipped++;
                 continue;
             }

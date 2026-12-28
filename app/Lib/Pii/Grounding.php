@@ -56,18 +56,18 @@ class Grounding
         return new self($surfaces);
     }
 
-    /** Tags become spaces (so adjacent blocks do not fuse), entities are decoded. */
+    /** Preserve paragraph boundaries while joining inline formatting runs. */
     public static function stripHtml(?string $html): ?string
     {
         if ($html === null || $html === '') {
             return null;
         }
-        $text = preg_replace('/<[^>]*>/u', ' ', $html);
-        return html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        return \App\Domain\Redaction\SurfaceMatcher::htmlText($html);
     }
 
     public static function normalize(string $text): string
     {
+        $text = \Normalizer::normalize($text, \Normalizer::FORM_C);
         // NBSP and friends become plain spaces; runs collapse to one.
         $text = preg_replace('/[\x{00A0}\x{2000}-\x{200B}\x{202F}\x{FEFF}]/u', ' ', $text);
         return trim(preg_replace('/\s+/u', ' ', $text));

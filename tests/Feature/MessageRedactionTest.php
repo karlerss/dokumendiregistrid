@@ -51,7 +51,14 @@ class MessageRedactionTest extends TestCase
             public function redact(string $inputPath, string $outputPath, array $forms): array
             {
                 copy($inputPath, $outputPath);
-                return ['hits' => array_fill_keys($forms, 1), 'pages' => 1];
+                return ['hits' => array_fill_keys(array_column($forms, 'surface'), 1), 'pages' => 1, 'evidence' => [['regions' => []]]];
+            }
+
+            public function verify(string $path, array $forms, array $evidence): void
+            {
+                if (!str_starts_with(file_get_contents($path), '%PDF') || count($evidence) !== 1) {
+                    throw new \RuntimeException('Invalid fake PDF');
+                }
             }
 
             public function convertToPdf(string $inputPath, string $outputDir): string

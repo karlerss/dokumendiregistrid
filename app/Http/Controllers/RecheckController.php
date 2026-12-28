@@ -156,12 +156,15 @@ class RecheckController extends Controller
             if ($document->organisation->fetcher_type !== 'delta-adr') {
                 return back()->with('error', 'Uuesti laadimine on praegu võimalik ainult ADR registrite dokumentidele.');
             }
-            $document->reindex();
-            $document->update(['visible' => true]);
+            try {
+                $document->reindex(unhideAfterReview: $change->to_status === 'public' && !$document->visible);
+            } catch (DecisionException $e) {
+                return back()->with('error', $e->getMessage());
+            }
             $admin->log($document, 'refetched', $this->changeFacts($change));
         }
         $change->acknowledge(DocumentStatusChange::ACTION_REFETCHED);
-        return back()->with('success', 'Failid laeti uuesti.');
+        return back()->with('success', 'Failid ootavad läbivaatamist.');
     }
 
     public function acknowledgeAll(Request $request)

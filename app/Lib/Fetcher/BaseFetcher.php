@@ -2,6 +2,8 @@
 
 namespace App\Lib\Fetcher;
 
+use App\Application\Parsing\PersistTree;
+use App\Domain\Parsing\Attachment;
 use App\Lib\Parser\DirParser;
 use App\Lib\Recheck\RemoteCheck;
 use App\Models\Document;
@@ -53,15 +55,26 @@ abstract class BaseFetcher
      */
     public function downloadFiles(int $id, array $links): array
     {
+        return app(PersistTree::class)->ingest($this->downloadTrees($id, $links, false));
+    }
+
+    /** @return list<Attachment> Refetches must never silently omit a failed download. */
+    public function downloadTrees(int|string $id, array $links, bool $strict = true): array
+    {
         $fs = new Filesystem();
-        $temp = storage_path('temp/' . $id . '_' . Str::random(5));
-        $fs->ensureDirectoryExists($temp);
-        foreach ($links as $link) {
-            $this->saveFileToDirectoryWithNameFromHeader($link, $temp);
+        $temp = storage_path('temp/' . (int)$id . '_' . Str::random(32));
+        $fs->ensureDirectoryExists($temp, 0700);
+        try {
+            foreach (array_values($links) as $index => $link) {
+                // A registry may return several files with the same basename.
+                $dir = $temp . '/' . sprintf('%08d', $index);
+                $fs->ensureDirectoryExists($dir, 0700);
+                $this->saveFileToDirectoryWithNameFromHeader($link, $dir, $strict);
+            }
+            return (new DirParser($temp))->trees();
+        } finally {
+            $fs->deleteDirectory($temp);
         }
-        $files = (new DirParser($temp))->parse();
-        $fs->deleteDirectory($temp);
-        return $files;
     }
 
     /**
@@ -71,16 +84,20 @@ abstract class BaseFetcher
      * @param string $dir
      * @return void
      */
-    private function saveFileToDirectoryWithNameFromHeader(string $url, string $dir)
+    private function saveFileToDirectoryWithNameFromHeader(string $url, string $dir, bool $strict)
     {
         try {
             $response = $this->http()->get($url);
         } catch (\Illuminate\Http\Client\RequestException $e) {
-            if ($e->response->status() === 500) {
-                logger()->warning("Skipping file (server returned 500): $url");
+            if (!$strict && $e->response->status() === 500) {
+                logger()->warning('Skipping file (server returned 500).');
                 return;
             }
             throw $e;
+        }
+
+        if ($strict && (!$response->successful() || $response->status() === 204)) {
+            throw new \RuntimeException('Missing registry download.');
         }
 
         $contentDisposition = $response->header('Content-Disposition') ?? '';
@@ -94,7 +111,10 @@ abstract class BaseFetcher
 
         $filename = $this->sanitizeFilenameForR2($filename);
 
-        file_put_contents($dir . '/' . $filename, $response->body());
+        $bytes = $response->body();
+        if (file_put_contents($dir . '/' . $filename, $bytes) !== strlen($bytes)) {
+            throw new \RuntimeException('Incomplete registry download.');
+        }
     }
 
     private function sanitizeFilenameForR2($filename): string

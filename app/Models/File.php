@@ -2,7 +2,8 @@
 
 namespace App\Models;
 
-use App\Lib\Parser\FileParser;
+use App\Application\Documents\Revisions;
+use App\Application\Documents\StageReplacement;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
@@ -41,10 +42,33 @@ class File extends Model
      */
     public function getUrlAttribute()
     {
-        if ($this->original_withheld) {
-            return $this->redacted_location ? Storage::disk('r2')->url($this->redacted_location) : null;
+        if (!$this->publishedLocation()) {
+            return null;
         }
-        return Storage::disk('r2')->url($this->location);
+        if (self::usesLocalPublication()) {
+            return route('document.publication', [$this->document_id, $this->id, $this->publicationVersion()]);
+        }
+        return Storage::disk('r2')->url($this->publishedLocation());
+    }
+
+    public static function usesLocalPublication(): bool
+    {
+        return app()->environment('local') && config('pii.local_publication') === true
+            && config('filesystems.disks.r2.driver') === 'local';
+    }
+
+    public function publishedLocation(): ?string
+    {
+        return $this->original_withheld ? $this->redacted_location : $this->location;
+    }
+
+    public function publicationVersion(): string
+    {
+        // A revert can restore an original to its old key. Invalidate its earlier link too.
+        $operation = DB::table('publication_operations')->where('document_id', $this->document_id)
+            ->where('location', $this->publishedLocation())->whereIn('operation', ['promote', 'restore'])
+            ->where('status', 'done')->max('id');
+        return Revisions::digest([$this->document_id, $this->id, $this->publishedLocation(), $operation]);
     }
 
     public function isWithheld(): bool
@@ -95,31 +119,10 @@ class File extends Model
         app(\App\Lib\CdnPurge::class)->keys($purge);
     }
 
-    /**
-     * Replace this file with a new uploaded file.
-     * Deletes this file and its children (db + remote), parses the new file,
-     * preserves the parent_id, and reindexes the document.
-     *
-     * @param string $newFilePath Path to the new file on disk
-     * @return File[] The newly created files
-     */
+    /** @return File[] Staged snapshots pending verification and a decision. */
     public function replaceWith(string $newFilePath): array
     {
-        $document = $this->document;
-        $parentId = $this->parent_id;
-
-        // Delete this file and all its children
-        $this->delete();
-
-        $parsed = FileParser::forPath($newFilePath)->parse($parentId);
-
-        // Associate new files with the document
-        $document->files()->saveMany($parsed);
-
-        // Reindex the document FTS
-        $document->ftsIndexSingle();
-
-        return $parsed;
+        return app(StageReplacement::class)->replace($this, $newFilePath);
     }
 
     public function isImage()

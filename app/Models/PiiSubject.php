@@ -18,8 +18,23 @@ class PiiSubject extends Model
         'unverified_forms' => 'array',
         'identifiers' => 'array',
         'subject_flags' => 'array',
+        'provenance' => 'array',
         'overridden_at' => 'datetime',
     ];
+
+    protected static function booted(): void
+    {
+        static::created(function (self $subject) {
+            if ($subject->context_override !== null) {
+                \App\Application\Assessment\Overrides::record($subject);
+            }
+        });
+        static::updated(function (self $subject) {
+            if ($subject->wasChanged(['context_override', 'overridden_at', 'overridden_by', 'override_note'])) {
+                \App\Application\Assessment\Overrides::record($subject);
+            }
+        });
+    }
 
     public function extraction()
     {

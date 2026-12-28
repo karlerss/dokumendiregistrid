@@ -2,7 +2,13 @@
 
 namespace App\Lib\Compliance;
 
+use App\Application\Pipeline\Automation;
+use App\Application\Publication\StorageJournal;
 use App\Lib\CdnPurge;
+use App\Models\DocumentRevision;
+use App\Models\RedactionFile;
+use App\Models\Signature;
+use Illuminate\Support\Facades\DB;
 use App\Models\ComplianceAction;
 use App\Models\Document;
 use App\Models\DocumentStatusChange;
@@ -44,6 +50,11 @@ class Remover
                 config('compliance.tombstone_keep_text') ? null : 'to',
                 config('compliance.tombstone_keep_text') ? null : 'responsible',
             ])),
+            'pipeline' => [
+                'revisions' => DocumentRevision::where('document_id', $document->id)->pluck('id')->all(),
+                'candidates' => RedactionFile::whereIn('redaction_id', $document->piiRedactions()->select('id'))->pluck('id')->all(),
+                'runs' => DB::table('pipeline_runs')->where('document_id', $document->id)->count(),
+            ],
             'pii_rows' => [
                 'extractions' => PiiExtraction::where('document_id', $document->id)->count(),
                 'subjects' => PiiSubject::where('document_id', $document->id)->count(),
@@ -62,7 +73,7 @@ class Remover
         ];
     }
 
-    public function removeDocument(Document $document, ReviewItem $item, string $actor): void
+    public function removeDocument(Document $document, ReviewItem $item, string $actor, callable $closeReview): void
     {
         $log = fn(string $effect, array $result = []) => ComplianceAction::create([
             'review_item_id' => $item->id,
@@ -72,74 +83,105 @@ class Remover
             'result' => $result,
         ]);
 
-        // Root files delete their children, signatures and every R2 copy.
-        $files = File::query()->where('document_id', $document->id)->whereNull('parent_id')->get();
+        // Record each destination before I/O, and keep the source inventory until
+        // every object is deleted. This includes interrupted and historical copies.
+        $journal = app(StorageJournal::class);
+        $transition = 'remove:'.$item->id;
+        DB::table('document_heads')->where('document_id', $document->id)->update(['transition' => $transition]);
+        $files = $document->files()->with('children')->get();
+        $public = $private = [];
         foreach ($files as $file) {
-            $objects = $this->objectsOf($file, recursive: true);
-            $file->delete();
-            $log('file_deleted', ['file_id' => $file->id, 'name' => $file->name, 'objects' => $objects]);
+            $public[] = $file->location;
+            $public[] = $file->redacted_location;
+            $private[] = $file->original_private_location;
         }
-        // Anything orphaned by an earlier partial delete.
-        foreach (File::query()->where('document_id', $document->id)->get() as $file) {
-            $objects = $this->objectsOf($file);
-            $file->delete();
-            $log('file_deleted', ['file_id' => $file->id, 'name' => $file->name, 'objects' => $objects]);
-        }
-
-        // File::delete() purges each key it deletes; purging the full set
-        // again here is idempotent and puts the outcome in the audit log.
-        $public = [];
-        foreach (ComplianceAction::where('review_item_id', $item->id)->where('effect', 'file_deleted')->get() as $action) {
-            foreach ($action->result['objects'] ?? [] as $object) {
-                if (str_starts_with($object, 'r2:')) {
-                    $public[] = substr($object, 3);
-                }
+        foreach (DocumentRevision::where('document_id', $document->id)->cursor() as $revision) {
+            foreach ($revision->files as $file) {
+                $private[] = $file['original_private_location'];
             }
         }
-        if ($public) {
-            $log('cdn_purged', app(CdnPurge::class)->keys($public));
+        foreach (RedactionFile::whereIn('redaction_id', $document->piiRedactions()->select('id'))->cursor() as $candidate) {
+            $private[] = $candidate->candidate_location;
+            $public[] = $candidate->public_location;
+        }
+        foreach (DB::table('publication_operations')->where('document_id', $document->id)->get() as $op) {
+            if (in_array($op->operation, ['copy','discard'], true)) {
+                $private[] = $op->location;
+            } else {
+                $public[] = $op->location;
+            }
+        }
+        $public = array_unique(array_filter($public));
+        foreach ($public as $key) {
+            $journal->withdraw($document->id, null, $transition, $key);
+        }
+        foreach (array_unique(array_filter($private)) as $key) {
+            $journal->discard($document->id, null, $transition, $key);
         }
 
-        // PII rows hold names and the unredacted strings: storage of the very
-        // data being removed.
-        $pii = [
-            'redactions' => PiiRedaction::where('document_id', $document->id)->delete(),
-            'assessments' => PiiAssessment::where('document_id', $document->id)->delete(),
-            'subjects' => PiiSubject::where('document_id', $document->id)->delete(),
-            'extractions' => PiiExtraction::where('document_id', $document->id)->delete(),
-        ];
-        if (array_sum($pii) > 0) {
-            $log('pii_rows_deleted', $pii);
-        }
+        DB::transaction(function () use ($files, $public, $log, $document, $item, $closeReview, $transition) {
+            foreach ($files as $file) {
+                if (!$file->parent_id || !$files->contains('id', $file->parent_id)) {
+                    $log('file_deleted', ['file_id' => $file->id, 'objects' => $this->objectsOf($file, recursive: true)]);
+                }
+            }
+            if ($public) {
+                $log('cdn_purged', [
+                    'skipped' => !app(CdnPurge::class)->configured(), 'keys' => count($public),
+                    'pending' => DB::table('publication_operations')->where('document_id', $document->id)
+                        ->where('operation', 'purge')->where('status', '!=', 'done')->count(),
+                ]);
+            }
+            Signature::whereIn('file_id', $files->modelKeys())->delete();
+            File::where('document_id', $document->id)->delete();
+            foreach (['pipeline_tasks', 'pipeline_runs', 'document_decisions', 'document_heads', 'document_revisions'] as $table) {
+                DB::table($table)->where('document_id', $document->id)->delete();
+            }
+            DB::table('publication_operations')->where('document_id', $document->id)->where('operation', '!=', 'purge')->delete();
 
-        $document->ftsIndexSingle();
-        $fields = [
-            'file_contents' => null,
-            'ai_title' => null,
-            'ai_summary' => null,
-            'redacted_at' => null,
-            'visible' => false,
-            'removed_at' => now(),
-        ];
-        if (!config('compliance.tombstone_keep_text')) {
-            $fields += [
-                'title' => config('compliance.tombstone_title'),
-                'to' => null,
-                'responsible' => null,
+            // PII rows hold names and the unredacted strings: storage of the very
+            // data being removed.
+            $pii = [
+                'redactions' => PiiRedaction::where('document_id', $document->id)->delete(),
+                'assessments' => PiiAssessment::where('document_id', $document->id)->delete(),
+                'subjects' => PiiSubject::where('document_id', $document->id)->delete(),
+                'extractions' => PiiExtraction::where('document_id', $document->id)->delete(),
             ];
-        }
-        $document->forceFill($fields)->save();
-        $log('document_cleared', ['fields' => array_keys($fields)]);
+            if (array_sum($pii) > 0) {
+                $log('pii_rows_deleted', $pii);
+            }
 
-        $changes = $this->openStatusChanges($document)->pluck('id')->all();
-        if ($changes) {
-            DocumentStatusChange::whereIn('id', $changes)->update([
-                'acknowledged_at' => now(),
-                'action' => DocumentStatusChange::ACTION_REMOVED,
-                'note' => "review item #{$item->id}",
-            ]);
-            $log('status_changes_acknowledged', ['ids' => $changes]);
-        }
+            $document->ftsIndexSingle();
+            $fields = [
+                'file_contents' => null,
+                'ai_title' => null,
+                'ai_summary' => null,
+                'redacted_at' => null,
+                'visible' => false,
+                'removed_at' => now(),
+            ];
+            if (!config('compliance.tombstone_keep_text')) {
+                $fields += [
+                    'title' => config('compliance.tombstone_title'),
+                    'to' => null,
+                    'responsible' => null,
+                ];
+            }
+            $document->forceFill($fields)->save();
+            $log('document_cleared', ['fields' => array_keys($fields)]);
+
+            $changes = $this->openStatusChanges($document)->pluck('id')->all();
+            if ($changes) {
+                DocumentStatusChange::whereIn('id', $changes)->update([
+                    'acknowledged_at' => now(),
+                    'action' => DocumentStatusChange::ACTION_REMOVED,
+                    'note' => "review item #{$item->id}",
+                ]);
+                $log('status_changes_acknowledged', ['ids' => $changes]);
+            }
+            $closeReview();
+            app(Automation::class)->schedule($document->id, null, 'exposure', $transition);
+        });
     }
 
     /**

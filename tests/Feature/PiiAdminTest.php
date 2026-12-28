@@ -17,6 +17,7 @@ use App\Models\PiiExtraction;
 use App\Models\PiiRedaction;
 use App\Models\PiiSubject;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
@@ -46,6 +47,7 @@ class PiiAdminTest extends TestCase
             'organisation_id' => $this->org->id, 'url' => 'https://adr.rik.ee/som/dokument/1', 'original_id' => '1',
             'title' => 'Kiri Mari Maasikale', 'reference' => 'R', 'registration_date' => '2024-01-01', 'type' => 'Kiri', 'restriction' => 'Avalik',
         ]);
+        Storage::disk('r2')->put('x/kiri.pdf', '%PDF fixture');
         File::create(['document_id' => $doc->id, 'name' => 'kiri.pdf', 'location' => 'x/kiri.pdf', 'contents' => 'Tere Mari Maasikas, siin on pikem tekst mis ületab viiskümmend märki kindlasti.', 'parsed_with' => \App\Lib\Parser\PdfParser::class]);
         return $doc;
     }
@@ -73,6 +75,27 @@ class PiiAdminTest extends TestCase
         $this->post(route('pii.hide', $doc))->assertForbidden();
     }
 
+    public function test_review_list_ignores_diagnostics_and_obsolete_prompts(): void
+    {
+        $doc = $this->doc();
+        $current = $this->assessed($doc);
+        foreach ([
+            ['full_run' => false, 'review_reasons' => ['limited_detectors']],
+            ['prompt_version' => Extractor::PROMPT_VERSION - 1],
+        ] as $changes) {
+            $extraction = $current->extraction->replicate()->forceFill($changes);
+            $extraction->save();
+            $current->replicate()->forceFill([
+                'extraction_id' => $extraction->id, 'band' => PiiAssessment::BAND_HIGH,
+            ])->save();
+        }
+
+        $this->asAdmin()->get(route('pii.index', ['band' => 'WARN']))->assertOk()->assertSee($doc->title);
+        $this->asAdmin()->get(route('pii.index', ['band' => 'HIGH']))->assertOk()->assertDontSee($doc->title);
+        $current->extraction->update(['superseded_at' => now()]);
+        $this->asAdmin()->get(route('pii.index'))->assertOk()->assertDontSee($doc->title);
+    }
+
     public function test_index_and_show_render(): void
     {
         $doc = $this->doc();
@@ -89,6 +112,26 @@ class PiiAdminTest extends TestCase
             ->assertSee('Redigeerimise plaan')
             ->assertSee('Rakenda redigeerimine')
             ->assertSee('M. M.');
+    }
+
+    public function test_busy_document_can_be_viewed_without_using_a_stale_plan_or_releasing_the_worker_lock(): void
+    {
+        $doc = $this->doc();
+        $assessment = $this->assessed($doc);
+        $lock = Cache::lock("document-processing:$doc->id", 60);
+        $this->assertTrue($lock->get());
+        try {
+            $this->asAdmin()->get(route('document', $doc))->assertOk()
+                ->assertSee('Dokumenti töödeldakse')->assertSee('kiri.pdf')
+                ->assertDontSee('Rakenda redigeerimine')->assertDontSee('Hoiatus')
+                ->assertDontSee(route('pii.acknowledge', $assessment));
+            $this->assertFalse(Cache::lock("document-processing:$doc->id", 60)->get());
+            $this->assertDatabaseCount('document_revisions', 1);
+        } finally {
+            $lock->release();
+        }
+        $this->get(route('document', $doc))->assertOk()
+            ->assertDontSee('Dokumenti töödeldakse')->assertSee('Rakenda redigeerimine');
     }
 
     public function test_extract_button_queues_admin_request(): void
@@ -113,6 +156,57 @@ class PiiAdminTest extends TestCase
         $this->assertNotSame($a->id, $latest->id);
         $this->assertSame(PiiAssessment::BAND_INFO, $latest->band);
         $this->assertSame(Rules::VERSION, $latest->rules_version);
+    }
+
+    public function test_context_correction_keeps_the_raw_answer_and_can_be_cleared_without_publishing(): void
+    {
+        Queue::fake();
+        $doc = $this->doc();
+        $a = $this->assessed($doc);
+        $s = $a->extraction->subjects()->sole();
+        $url = route('pii.override', $s);
+        $fields = ['context_override' => Contexts::PUBLIC_FIGURE, 'override_note' => 'Komisjoni liige'];
+        $this->post($url, $fields)->assertForbidden();
+        $this->asAdmin()->post($url, $fields)->assertSessionHas('success');
+        $this->assertSame(Contexts::PRIVATE_PERSON_APPLICANT, $s->refresh()->context);
+        $this->assertSame(Contexts::PUBLIC_FIGURE, $s->effectiveContext());
+        $this->assertDatabaseHas('pii_overrides', [
+            'subject_id' => $s->id, 'actor' => 'user:'.auth()->id(),
+            'context' => Contexts::PUBLIC_FIGURE, 'note' => 'Komisjoni liige',
+        ]);
+        $this->get(route('document', $doc))->assertOk()->assertSee('Komisjoni liige')->assertSee('Mudeli hinnang oli');
+        $this->post($url, $fields)->assertSessionHas('success');
+        $this->assertDatabaseCount('pii_overrides', 1);
+        $this->assertDatabaseCount('pii_assessments', 2);
+        $this->post($url, ['context_override' => $s->context])->assertSessionHas('success');
+        $this->assertNull($s->refresh()->context_override);
+        $this->assertDatabaseCount('pii_overrides', 2);
+        $this->assertDatabaseHas('pii_overrides', ['subject_id' => $s->id, 'context' => null]);
+        $this->assertSame($a->band, \App\Lib\Pii\Assessor::currentAssessment($doc)->band);
+        $this->assertDatabaseCount('document_decisions', 0);
+        $this->assertDatabaseCount('pii_redactions', 0);
+        Queue::assertNothingPushed();
+    }
+
+    public function test_stale_or_busy_context_correction_leaves_history_alone(): void
+    {
+        $doc = $this->doc();
+        $a = $this->assessed($doc);
+        $s = $a->extraction->subjects()->sole();
+        $url = route('pii.override', $s);
+        $fields = ['context_override' => Contexts::PUBLIC_FIGURE];
+        $lock = Cache::lock("document-processing:$doc->id", 60);
+        $this->assertTrue($lock->get());
+        try {
+            $this->asAdmin()->post($url, $fields)->assertSessionHas('error');
+        } finally {
+            $lock->release();
+        }
+        $a->extraction->update(['superseded_at' => now()]);
+        $this->post($url, $fields)->assertSessionHas('error');
+        $this->assertNull($s->refresh()->context_override);
+        $this->assertDatabaseCount('pii_overrides', 0);
+        $this->assertDatabaseCount('pii_assessments', 1);
     }
 
     public function test_apply_plan_button_redacts_with_the_assessment_plan(): void
@@ -175,6 +269,7 @@ class PiiAdminTest extends TestCase
         $this->assertSame(PiiAssessment::BAND_WARN, $this->assessed($warn)->band);
         $high = Document::create(['organisation_id' => $this->org->id, 'url' => 'https://adr.rik.ee/som/dokument/2', 'original_id' => '2',
             'title' => 'Teine', 'reference' => 'R', 'registration_date' => '2024-01-01', 'type' => 'Kiri', 'restriction' => 'Avalik']);
+        Storage::disk('r2')->put('x/k.pdf', '%PDF fixture');
         File::create(['document_id' => $high->id, 'name' => 'k.pdf', 'location' => 'x/k.pdf', 'contents' => 'Tere Mari Maasikas, siin on pikem tekst mis ületab viiskümmend märki kindlasti.']);
         $this->assessed($high)->forceFill(['band' => PiiAssessment::BAND_HIGH])->save();
 
@@ -281,6 +376,76 @@ class PiiAdminTest extends TestCase
 
         // Once redacted, the row no longer offers the button.
         $this->asAdmin()->get(route('pii.index', ['review' => 'all']))->assertOk()->assertDontSee(route('pii.redact', $inFilter));
+    }
+
+    private function failedAttempt(Document $doc): PiiRedaction
+    {
+        return $doc->piiRedactions()->create([
+            'applied_by' => 'admin', 'plan' => ['replacements' => [], 'files' => []],
+            'text_status' => PiiRedaction::STATUS_FAILED, 'files_status' => PiiRedaction::STATUS_SKIPPED,
+        ]);
+    }
+
+    private function requestFailedRemoval(Document $doc): \App\Jobs\RemoveFailedRedactions
+    {
+        Queue::fake();
+        $this->failedAttempt($doc);
+        $this->asAdmin()->from(route('pii.index'))->post(route('pii.removeFailed'), ['reason' => 'Review completed'])
+            ->assertSessionHas('success');
+        return Queue::pushed(\App\Jobs\RemoveFailedRedactions::class)->sole();
+    }
+
+    public function test_failed_removal_job_never_expands_its_selection_or_follows_a_new_failure(): void
+    {
+        $doc = $this->doc();
+        $job = $this->requestFailedRemoval($doc);
+        $this->failedAttempt($doc);
+        $other = $doc->replicate()->fill(['url' => 'https://example.test/other', 'original_id' => '2']);
+        $other->save();
+        $this->failedAttempt($other);
+
+        $job->handle(app(\App\Lib\Compliance\FailedRedactionRemoval::class));
+
+        $this->assertFalse($doc->fresh()->isRemoved());
+        $this->assertFalse($other->fresh()->isRemoved());
+        Storage::disk('r2')->assertExists('x/kiri.pdf');
+    }
+
+    public function test_human_keep_after_failed_removal_dispatch_survives_the_worker(): void
+    {
+        $doc = $this->doc();
+        $job = $this->requestFailedRemoval($doc);
+        app(\App\Lib\Compliance\AdminActions::class)->decide($doc, 'keep', 'Reviewed', 'haldus', 3, null, 'Reviewed');
+
+        $job->handle(app(\App\Lib\Compliance\FailedRedactionRemoval::class));
+
+        $this->assertFalse($doc->fresh()->isRemoved());
+        $this->assertSame('keep', $doc->reviewItems()->sole()->decision);
+        Storage::disk('r2')->assertExists('x/kiri.pdf');
+    }
+
+    public function test_staged_revision_blocks_a_previously_requested_failed_removal(): void
+    {
+        $doc = $this->doc();
+        $job = $this->requestFailedRemoval($doc);
+        $revisions = app(\App\Application\Documents\Revisions::class);
+        $base = $revisions->current($doc);
+        $next = $revisions->stage($doc, $base, $base->files, ['title' => 'New title'] + $base->metadata);
+
+        $job->handle(app(\App\Lib\Compliance\FailedRedactionRemoval::class));
+
+        $this->assertFalse($doc->fresh()->isRemoved());
+        $this->assertSame($next->id, $revisions->current($doc)->id);
+        Storage::disk('r2')->assertExists('x/kiri.pdf');
+    }
+
+    public function test_legacy_failed_removal_job_without_pinned_selection_does_nothing(): void
+    {
+        $doc = $this->doc();
+        $this->failedAttempt($doc);
+        (new \App\Jobs\RemoveFailedRedactions('Old job'))->handle(app(\App\Lib\Compliance\FailedRedactionRemoval::class));
+        $this->assertFalse($doc->fresh()->isRemoved());
+        Storage::disk('r2')->assertExists('x/kiri.pdf');
     }
 
     public function test_remove_failed_button_removes_only_documents_whose_latest_redaction_failed(): void

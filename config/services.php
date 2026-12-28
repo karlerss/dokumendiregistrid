@@ -33,6 +33,11 @@ return [
         'api_token' => env('CLOUDFLARE_API_TOKEN'),
     ],
 
+    'codex' => [
+        'binary' => env('CODEX_BINARY', 'codex'),
+        'timeout' => (int)env('CODEX_TIMEOUT', 300),
+    ],
+
     'openai' => [
         'secret' => env('OPENAI_SECRET'),
         'model' => env('OPENAI_MODEL', 'gpt-5.4'),

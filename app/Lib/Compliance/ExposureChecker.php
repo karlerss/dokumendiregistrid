@@ -2,10 +2,14 @@
 
 namespace App\Lib\Compliance;
 
+use App\Lib\CdnPurge;
+use App\Models\ComplianceAction;
 use App\Models\Document;
 use App\Models\File;
+use App\Support\PortalAccess;
 use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 
 /**
@@ -29,17 +33,13 @@ class ExposureChecker
     {
         $reports = [];
         foreach ($documents as $document) {
-            $objects = [];
-            foreach (File::query()->where('document_id', $document->id)->orderBy('id')->get() as $file) {
-                foreach (array_filter([$file->original_withheld ? null : $file->location, $file->redacted_location]) as $key) {
-                    $objects[] = ['file_id' => $file->id, 'key' => $key, 'url' => $this->objectUrl($key)];
-                }
-            }
+            $objects = $this->publicKeys($document);
             $reports[] = [
                 'document_id' => $document->id,
                 'page' => ['url' => $this->siteUrl("/dokumendid/{$document->id}")],
                 'objects' => $objects,
-                'listed_in_search_api_sitemap' => (bool)$document->visible,
+                'listed_in_search_api_sitemap' => $document->visible
+                    && (!File::usesLocalPublication() || app(PortalAccess::class)->isOpen()),
             ];
         }
 
@@ -52,9 +52,12 @@ class ExposureChecker
 
         $now = now()->toIso8601String();
         foreach ($reports as &$r) {
-            $r['page'] += $status[$r['page']['url']];
+            $r['page'] += $this->classify($status[$r['page']['url']], $r['listed_in_search_api_sitemap']);
+            $r['follow_up'] = $r['page']['follow_up'];
             foreach ($r['objects'] as &$o) {
-                $o += $status[$o['url']];
+                $o += $this->classify($status[$o['url']], $o['expected_public']);
+                $o['follow_up'] = $o['follow_up'] || $o['outstanding_operations'] !== [];
+                $r['follow_up'] = $r['follow_up'] || $o['follow_up'];
             }
             unset($o);
             $r['exposed'] = self::served($r['page']['http']) || $r['listed_in_search_api_sitemap']
@@ -63,6 +66,66 @@ class ExposureChecker
         }
 
         return $reports;
+    }
+
+    /** Only public destinations. Private copy/discard keys must never be probed. */
+    private function publicKeys(Document $document): array
+    {
+        $objects = [];
+        $add = function (?string $key, ?int $fileId = null, bool $live = false) use (&$objects, $document) {
+            if (!$key) {
+                return;
+            }
+            $objects[$key] ??= [
+                'file_id' => $fileId, 'key' => $key, 'url' => $this->objectUrl($key),
+                'expected_public' => false, 'outstanding_operations' => [],
+            ];
+            if ($live && $document->visible && !$document->isRemoved() && !File::usesLocalPublication()) {
+                $objects[$key]['expected_public'] = true;
+            }
+        };
+        foreach (File::where('document_id', $document->id)->orderBy('id')->get() as $file) {
+            $add($file->location, $file->id, !$file->original_withheld);
+            $add($file->redacted_location, $file->id, $file->original_withheld);
+        }
+        foreach (DB::table('publication_operations')->where('document_id', $document->id)
+            ->whereIn('operation', ['delete', 'purge', 'promote', 'restore'])->orderBy('id')->get() as $op) {
+            $add($op->location);
+            if ($op->status !== 'done') {
+                $objects[$op->location]['outstanding_operations'][] = ['id' => $op->id, 'operation' => $op->operation, 'status' => $op->status];
+            }
+        }
+
+        // Redactions and removals can predate the storage journal.
+        foreach ($document->piiRedactions()->select('log')->get() as $row) {
+            foreach ($row->log ?? [] as $event) {
+                $add($event['redacted_location'] ?? null, $event['file_id'] ?? null);
+            }
+        }
+        foreach (ComplianceAction::where('document_id', $document->id)->where('effect', 'file_deleted')->get() as $action) {
+            foreach ($action->result['objects'] ?? [] as $object) {
+                if (str_starts_with($object, 'r2:')) {
+                    $add(substr($object, 3));
+                }
+            }
+        }
+
+        return array_values($objects);
+    }
+
+    private function classify(array $status, bool $expectedPublic): array
+    {
+        $outcome = match (true) {
+            self::served($status['http']) => $expectedPublic ? 'served' : 'unexpectedly_served',
+            self::absent($status['http']) => $expectedPublic ? 'missing' : 'absent',
+            default => 'inconclusive',
+        };
+        return $status + ['outcome' => $outcome, 'follow_up' => !in_array($outcome, ['served', 'absent'], true)];
+    }
+
+    private static function absent(?int $status): bool
+    {
+        return in_array($status, [404, 410, 451], true);
     }
 
     public function document(Document $document): array
@@ -82,13 +145,22 @@ class ExposureChecker
 
         return array_map(fn($k, $u) => [
             'key' => $k, 'url' => $u, ...$status[$u], 'exposed' => self::served($status[$u]['http']), 'checked_at' => $now,
+            'follow_up' => !self::served($status[$u]['http']) && !self::absent($status[$u]['http']),
         ], $keys, $urls);
     }
 
     public function objectUrl(string $key): string
     {
-        $base = rtrim((string)config('filesystems.disks.r2.url'), '/');
-        return $base . '/' . implode('/', array_map('rawurlencode', explode('/', $key)));
+        if (File::usesLocalPublication()) {
+            // Probe the same protected link as the viewer for a current file.
+            // For retired keys, check that direct storage access stays closed.
+            $file = File::where(fn($q) => $q->where('original_withheld', false)->where('location', $key))
+                ->orWhere(fn($q) => $q->where('original_withheld', true)->where('redacted_location', $key))->first();
+            if ($file) {
+                return $file->url;
+            }
+        }
+        return CdnPurge::url($key);
     }
 
     private function siteUrl(string $path): string

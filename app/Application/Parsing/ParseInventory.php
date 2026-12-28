@@ -3,6 +3,7 @@
 namespace App\Application\Parsing;
 
 use App\Lib\Pii\Grounding;
+use App\Models\DocumentContent;
 use App\Models\DocumentRevision;
 use App\Models\FileParseResult;
 use Illuminate\Support\Collection;
@@ -22,6 +23,32 @@ final class ParseInventory
             $files[$fileId] = $this->combine($rows);
         }
         return $files;
+    }
+
+    /**
+     * Recover the individual layers behind merged page surfaces. Use the
+     * inventory's exact parse IDs, including any page-specific OCR retries.
+     *
+     * @return array<string,array{parse:string,ocr:string}>
+     */
+    public function pageLayers(DocumentContent $content): array
+    {
+        $mixed = array_filter($content->parse_ids ?? [], fn (array $ids) => count($ids) > 1);
+        if (!$mixed) {
+            return [];
+        }
+
+        $layers = [];
+        $rows = FileParseResult::where('revision_id', $content->revision_id)
+            ->whereIntegerInRaw('id', array_merge(...array_values($mixed)))
+            ->select(['file_id', 'stage', 'pages'])->orderByDesc('id')->cursor();
+        foreach ($rows as $row) {
+            foreach ($row->pages ?? [] as $number => $page) {
+                // As in combine(), the newest result wins per page.
+                $layers["page:$row->file_id:$number"][$row->stage] ??= $page['text'];
+            }
+        }
+        return array_filter($layers, fn (array $page) => isset($page['parse'], $page['ocr']));
     }
 
     private function combine(Collection $rows): array

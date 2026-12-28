@@ -76,6 +76,7 @@ Route::middleware('can:manage-portal')->group(function () {
     Route::post('/haldus/isikuandmed/{document}/naita', [PiiController::class, 'unhide'])->name('pii.unhide');
     Route::post('/haldus/isikuandmed/subjekt/{subject}', [PiiController::class, 'override'])->name('pii.override');
     Route::post('/haldus/isikuandmed/ekstraktsioon/{extraction}/uuesti', [PiiController::class, 'retry'])->name('pii.retry');
+    Route::post('/haldus/isikuandmed/ekstraktsioon/{extraction}/asi', [PiiController::class, 'matterOverride'])->name('pii.matterOverride');
     Route::post('/haldus/isikuandmed/hinnang/{assessment}/labivaadatud', [PiiController::class, 'acknowledge'])->name('pii.acknowledge');
     Route::post('/haldus/isikuandmed/redigeerimine/{redaction}/taasta', [PiiController::class, 'revert'])->name('pii.revert');
     Route::post('/haldus/isikuandmed/redigeerimine/{redaction}/failid-uuesti', [PiiController::class, 'retryFiles'])->name('pii.retryFiles');

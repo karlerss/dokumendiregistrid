@@ -126,7 +126,7 @@ class LegitimateInterest
                 fn($q) => $q->when($assessment->revision_id, fn($q, $id) => $q->where(fn($sub) =>
                     $sub->where('revision_id', $id)->orWhereNull('revision_id'))))
             ->latest('decided_at')->first();
-        $this->text = ['interest' => self::MATTER_LABELS[$extraction->matter] ?? self::MATTER_LABELS['OTHER'],
+        $this->text = ['interest' => self::MATTER_LABELS[$extraction->effectiveMatter()] ?? self::MATTER_LABELS['OTHER'],
             'redaction' => $redaction, 'decision' => $decision];
         [$outcome, $reason] = $this->outcome($assessment, $kept, $minimised, $redaction, $redacted, $remote, $changes, $decision, $flags, $sensitive);
         $this->text['outcome'] = $outcome;
@@ -269,7 +269,7 @@ class LegitimateInterest
         ]);
         $paragraphs[] = ($facts ? implode(' ', $facts) . ' ' : '')
             . 'Selle teabe avaldamine teenib veebilehte pidava eraisiku ja avalikkuse huvi saada ning levitada teavet '
-            . (self::MATTER_LABELS[$extraction->matter] ?? self::MATTER_LABELS['OTHER']) . '. '
+            . $this->text['interest'] . '. '
             . 'Huvi tugineb teabe- ja sõnavabadusele (põhiseaduse § 44 lg 1 ja § 45, EL põhiõiguste harta art 11) ning avaliku halduse läbipaistvuse eesmärgile (AvTS § 1).';
         $paragraphs[] = $document->organisation->name . ' avalikustas dokumendi oma dokumendiregistris. '
             . 'Taasavaldamine teenib sama läbipaistvuse eesmärki, milleks dokument registris avalikustati, kuid isikuandmete avaldamine vajab iseseisvat õiguslikku alust, milleks on IKÜM art 6 lg 1 p f.';

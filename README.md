@@ -403,12 +403,28 @@ records attempts, elapsed time, token use and result IDs. Select history with
 For workflows involving publication, repeat the authorized `--redaction=ID`
 on resume. A forced rerun still checks authorization and evidence.
 
-Prompt v2 asks the model to omit shared organisational and group mailboxes
-and generic aliases from personal identifiers. It still extracts addresses
-that belong to individuals, including work addresses. Grounding checks the
-reported evidence against the source text and validates personal codes.
+Prompt v4 asks the model to check every recipient, including individual
+work addresses among shared inboxes. It excludes general mailboxes,
+community aliases, office addresses and official document references
+from personal identifiers. It distinguishes a person's capacity from their
+role in the correspondence and asks for each spelling of a name, including
+abbreviated Estonian case forms. Grounding checks the reported evidence
+against the source text and validates personal codes.
 The pipeline also checks page coverage and verifies redacted output before
 publication. These checks cannot find every person the model missed.
+
+Reviewers can correct a person's context and the document category in the
+document's PII panel. The panel retains the model's answer and shows the
+reviewer, time and reason for each active correction. Selecting the original
+context or returning the category to the model's choice appends a clearing
+entry to the history. Context changes recalculate the risk assessment
+and proposed actions. Category changes affect filtering and the explanation
+of legitimate interest. Neither action authorizes publication.
+
+Context corrections carry forward within the same revision only when
+exactly one person matches the recorded identity evidence. Unmatched
+corrections require review. Category corrections apply to runs over the
+same immutable content inventory and expire when that inventory changes.
 
 For offline diagnostics, select the same detectors explicitly at both stages.
 These commands make no model calls. Including either diagnostic detector,
@@ -491,7 +507,16 @@ blocks publication. A changed revision, file list or assessment requires a
 fresh preview. Only the active applied redaction can be reverted.
 
 Native, mixed and scanned PDFs undergo text, fresh OCR, occurrence and saved
-image checks. If pixel removal is uncertain the worker can rebuild the page
+image checks. The planner counts each spelling separately on the embedded
+text and OCR layer of each page, then adds the higher counts across pages.
+A stronger count from the stored document text still applies. When the model
+reports both full and abbreviated names, the preview can match a missing
+abbreviated spelling using a verified surname variant for the same person.
+This requires exact source matches and an unambiguous abbreviation.
+Previously authorized plans retain their original targets and counts.
+Generate and approve a fresh preview to apply the updated matching rules.
+
+If pixel removal is uncertain the worker can rebuild the page
 from sanitized pixels and verify it again. Review sensitive scans visually
 because OCR can miss text. Office files go through LibreOffice, with spreadsheet
 cells and properties sanitized before conversion. Mail and HTML are rendered

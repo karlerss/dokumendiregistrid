@@ -20,7 +20,7 @@ use Illuminate\Support\Facades\DB;
 /** Compatibility workflow for the scheduled and admin extraction jobs. */
 class Extractor
 {
-    public const PROMPT_VERSION = 2;
+    public const PROMPT_VERSION = 4;
 
     public static function configuration(): string
     {

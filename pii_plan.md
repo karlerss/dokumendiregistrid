@@ -258,12 +258,19 @@ agreements may be minors); the flag definitions with the re-identification vs
 sensitivity distinction; the instruction to copy surface forms *exactly*,
 including inflected forms and forms inside file names; the instruction to put
 companies and public bodies under `legal_entities`, never under `subjects`.
-`Extractor::PROMPT_VERSION` selects `resources/prompts/pii_extract_v2.md`.
-Version 2 asks the model to omit shared organisational and community
-mailboxes, generic display names and their aliases from personal identifiers
-and surface forms. A provider domain alone cannot establish who owns an
-address. Keep individual work and private contacts when the text ties them
-to a person.
+`Extractor::PROMPT_VERSION` selects `resources/prompts/pii_extract_v4.md`.
+Version 4 asks the model to check individual recipients in long address
+lists, including people identified solely by an email address. Shared
+mailboxes, community aliases, institutional addresses and administrative
+references stay outside personal identifiers. The model reviews abbreviated
+and inflected forms together and checks repeated OCR text for garbled
+copies of the same address.
+
+The model classifies the underlying proceeding and separately records the
+capacity and role of each participant. For example, an official requesting
+information for a municipality remains an official. An oversight inquiry
+seeking evidence remains part of the supervision proceeding. Sensitivity
+and re-identification flags are evaluated for each affected person.
 
 After detection, PHP performs these checks.
 

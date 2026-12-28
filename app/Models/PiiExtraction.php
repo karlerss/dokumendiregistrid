@@ -57,6 +57,26 @@ class PiiExtraction extends Model
         return $this->hasMany(PiiAssessment::class, 'extraction_id');
     }
 
+    /** Each immutable content inventory belongs to exactly one revision. */
+    public function matterOverride()
+    {
+        return $this->hasOne(PiiMatterOverride::class, 'content_id', 'content_id')->latestOfMany();
+    }
+
+    public function effectiveMatter(): ?string
+    {
+        return $this->matterOverride?->matter ?? $this->matter;
+    }
+
+    public function scopeWhereEffectiveMatter(Builder $query, string $matter): Builder
+    {
+        return $query->whereRaw('COALESCE(
+            (SELECT o.matter FROM pii_matter_overrides o
+             WHERE o.content_id = pii_extractions.content_id ORDER BY o.id DESC LIMIT 1),
+            pii_extractions.matter
+        ) = ?', [$matter]);
+    }
+
     public function scopeCurrentVersion(Builder $q): Builder
     {
         return $q->where('prompt_version', \App\Lib\Pii\Extractor::PROMPT_VERSION);

@@ -44,6 +44,9 @@ class AssessDocumentPii implements ShouldQueue, ShouldBeUnique
 
     public function handle(Assessor $assessor): void
     {
+        // A concurrent recheck can hold the lock for a whole model call.
+        // Leave the missing assessment eligible for the next pii:enqueue
+        // pass without blocking this worker or spending a failure attempt.
         app(DocumentLock::class)->run($this->documentId, function () use ($assessor) {
             if ($this->extractionId === null) {
                 $document = Document::whereNull('removed_at')->find($this->documentId);
@@ -70,7 +73,7 @@ class AssessDocumentPii implements ShouldQueue, ShouldBeUnique
                     'available_at' => now()->addMinutes(5), 'error' => 'assessment', 'notified_at' => null,
                 ]);
             }
-        });
+        }, wait: $this->extractionId === null);
     }
 
     /** Called under the document lock by the original job and the durable retry worker. */

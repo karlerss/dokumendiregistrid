@@ -1,4 +1,6 @@
 [
+  ["M. Kuke", "exact_name", "M. Kuke, M. Kuke-Saar ja M. Kukesaar", "[X], M. Kuke-Saar ja M. Kukesaar"],
+  ["M. Kuke", "exact_name", "M. Kuke ja M. Kuke’le, AM. Kuke", "[X] ja M. Kuke’le, AM. Kuke"],
   ["Tamm", "name", "Tamm, Tammsaare ja Tamm2", "[X], Tammsaare ja [X]2"],
   ["Mari Maasikas", "name", "Mari\u200bMaasikasele. Mari\n  Maasikas", "[X]. [X]"],
   ["Õunapuu", "name", "O\u0303unapuule ja Õunapuu", "[X] ja [X]"],

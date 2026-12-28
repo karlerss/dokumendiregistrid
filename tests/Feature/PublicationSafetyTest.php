@@ -23,6 +23,7 @@ use App\Lib\Pii\PdfRedactor;
 use App\Lib\Pii\RedactionPlanner;
 use App\Lib\Pii\Redactor;
 use App\Models\Document;
+use App\Models\DocumentContent;
 use App\Models\DocumentRevision;
 use App\Models\Organisation;
 use App\Models\PiiAssessment;
@@ -32,6 +33,7 @@ use App\Models\ReviewItem;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class PublicationSafetyTest extends TestCase
@@ -124,6 +126,81 @@ class PublicationSafetyTest extends TestCase
             $this->assertNull($file->contents);
         }
         $this->assertNull($this->doc->fresh()->file_contents);
+    }
+
+    public static function mixedPageHits(): array
+    {
+        return ['all occurrences' => [6, false], 'one occurrence missed' => [5, true]];
+    }
+
+    #[DataProvider('mixedPageHits')]
+    public function test_staged_pdf_counts_the_larger_layer_per_page_and_verifies_real_repetitions(int $hits, bool $withheld): void
+    {
+        $files = app(PersistTree::class)->stage(new Attachment('mixed.pdf', '%PDF-1.7', 'fixture'));
+        $id = array_key_first($files);
+        $revisions = app(Revisions::class);
+        $revision = $revisions->stage($this->doc, $revisions->current($this->doc), $files);
+        $email = 'mari@example.test';
+        $page = fn (string $text) => ['text' => $text, 'status' => 'ok', 'words' => []];
+        $this->mock(PageReader::class)->shouldReceive('read')->times(3)->andReturn(
+            ['count' => 4, 'pages' => [
+                1 => $page("Native $email $email"),
+                2 => $page("Native $email"),
+                3 => $page("Native only $email"),
+                4 => ['text' => '', 'status' => 'needs_ocr', 'words' => []],
+            ]],
+            ['count' => 4, 'pages' => [
+                1 => $page("OCR $email"),
+                2 => $page("OCR $email $email $email"),
+                4 => $page("OCR only $email"),
+            ]],
+            ['count' => 4, 'pages' => [2 => $page("Corrected $email $email")]],
+        );
+        app(ParseFile::class)->run($revision);
+        app(RunOcr::class)->run($revision, $id, pages: [1, 2, 4]);
+        $planner = app(BuildRedactionPlan::class);
+        $initial = $planner->run($revision, strings: [$email]);
+        $inventory = DocumentContent::findOrFail($initial['content_id']);
+        $this->assertSame("Native $email $email\nOCR $email", $inventory->surfaces["page:$id:1"]);
+        $this->assertSame(7, $initial['files'][$id]['expected'][$email]);
+
+        app(RunOcr::class)->run($revision, $id, pages: [2]);
+        $updated = $planner->run($revision, strings: [$email]);
+        $this->assertSame(6, $updated['files'][$id]['expected'][$email]);
+        $pinned = (new RedactionPlanner($inventory))->planFromStrings($revisions->snapshot($revision), [$email]);
+        $this->assertSame(7, $pinned['files'][$id]['expected'][$email]);
+
+        $pdf = $this->mock(PdfRedactor::class);
+        $pdf->shouldReceive('redact')->once()->andReturnUsing(function ($input, $output) use ($email, $hits) {
+            file_put_contents($output, '%PDF redacted');
+            return ['pages' => 4, 'hits' => [$email => $hits], 'evidence' => []];
+        });
+        $pdf->shouldReceive('verify')->once();
+        $this->decide();
+        $file = $this->doc->files()->sole();
+        $this->assertSame($withheld, $file->isWithheld());
+        $this->assertSame($withheld, $file->redacted_location === null);
+        if ($withheld) {
+            $this->assertDatabaseHas('redaction_verifications', ['reason' => 'missing_expected_occurrences']);
+        }
+        $this->assertStringNotContainsString($email, (string)$this->doc->fresh()->file_contents);
+    }
+
+    public function test_mixed_pdf_preserves_stronger_body_evidence_and_uncertain_layer_boundary_matches(): void
+    {
+        $file = $this->addFile('mixed.pdf');
+        $email = 'mari@example.test';
+        $file->update(['contents' => "$email $email $email"]);
+        $revision = app(Revisions::class)->current($this->doc);
+        $this->mock(PageReader::class)->shouldReceive('read')->twice()->andReturn(
+            ['count' => 1, 'pages' => [1 => ['text' => "$email Mari", 'status' => 'needs_ocr', 'words' => []]]],
+            ['count' => 1, 'pages' => [1 => ['text' => "Maasikas $email", 'status' => 'ok', 'words' => []]]],
+        );
+        app(ParseFile::class)->run($revision, $file->id);
+        app(RunOcr::class)->run($revision, $file->id);
+        $plan = app(BuildRedactionPlan::class)->run($revision, strings: [$email, 'Mari Maasikas']);
+        $this->assertSame(3, $plan['files'][$file->id]['expected'][$email]);
+        $this->assertSame(1, $plan['files'][$file->id]['expected']['Mari Maasikas']);
     }
 
     public function test_staged_pdf_text_is_redacted_before_publication_and_revert_uses_only_the_approved_pages(): void

@@ -118,6 +118,12 @@ final class SurfaceMatcher
             return '/(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]*' . $quoted . '/u';
         }
 
+        if ($kind === 'exact_name') {
+            // A confirmed abbreviation must never expand into a different name.
+            $word = "[\\p{L}\\p{N}\\p{M}\\p{Pd}'’]";
+            return '/(?<!'.$word.')'.$quoted.'(?!'.$word.')/u';
+        }
+
         $left = self::boundary(mb_substr($normalized, 0, 1), behind: true);
         $tolerant = $kind === 'name' && (count($parts) > 1 || mb_strlen($normalized) >= 6) && !preg_match('/\.$/u', $normalized);
         $right = $tolerant && preg_match('/\p{L}$/u', $normalized)

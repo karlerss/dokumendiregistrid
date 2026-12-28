@@ -350,6 +350,30 @@ class DetectionStagesTest extends TestCase
         Queue::assertPushed(AssessDocumentPii::class, 1);
     }
 
+    public function test_busy_recheck_defers_assessment_until_the_scheduler_can_requeue_it(): void
+    {
+        Queue::fake();
+        $this->file('codes.txt', '49403136515');
+        $revision = app(Revisions::class)->current($this->doc);
+        $content = app(BuildDocumentContent::class)->handle($revision);
+        $runs = app(RunDetectors::class)->handle($content, ['personal-code']);
+        $row = app(GroundFindings::class)->handle($content, $runs);
+        $lock = \Illuminate\Support\Facades\Cache::lock("document-processing:{$this->doc->id}", 60);
+        $this->assertTrue($lock->get());
+        try {
+            (new AssessDocumentPii($this->doc->id, $row->id))->handle(app(Assessor::class));
+            $this->assertDatabaseCount('pii_assessments', 0);
+            $this->assertDatabaseCount('pipeline_tasks', 0);
+        } finally {
+            $lock->release();
+        }
+        $this->artisan('pii:enqueue')->assertSuccessful();
+        $job = Queue::pushed(AssessDocumentPii::class)->sole();
+        $this->assertSame($row->id, $job->extractionId);
+        $job->handle(app(Assessor::class));
+        $this->assertSame($row->id, Assessor::currentAssessment($this->doc)->extraction_id);
+    }
+
     public function test_replacing_evidence_requires_a_new_override_and_keeps_historical_assessment_private(): void
     {
         $file = $this->file('old.txt', '49403136515');

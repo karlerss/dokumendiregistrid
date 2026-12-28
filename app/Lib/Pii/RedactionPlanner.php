@@ -2,6 +2,8 @@
 
 namespace App\Lib\Pii;
 
+use App\Application\Parsing\ParseInventory;
+use App\Domain\Redaction\AbbreviatedNames;
 use App\Domain\Redaction\SurfaceMatcher;
 use App\Models\DocumentContent;
 use App\Models\Document;
@@ -28,6 +30,8 @@ class RedactionPlanner
 
     public const CODE_PLACEHOLDER = '[isikukood eemaldatud]';
     public const REMOVED_PLACEHOLDER = '[eemaldatud]';
+
+    private ?array $pageLayers = null;
 
     public function __construct(private ?DocumentContent $inventory = null) {}
 
@@ -65,6 +69,12 @@ class RedactionPlanner
                     }
                 } elseif ($actions['name'] === Rules::INITIALS && $label) {
                     $replacements[] = $this->replacement($subject->id, $form, $label, 'name');
+                }
+            }
+
+            if ($label && $this->inventory?->exists) {
+                foreach (AbbreviatedNames::matches($subject, $subjects, $this->hasExactName(...)) as $form) {
+                    $replacements[] = $this->replacement($subject->id, $form, $label, 'exact_name');
                 }
             }
 
@@ -156,8 +166,11 @@ class RedactionPlanner
         foreach ($old['replacements'] ?? [] as $r) {
             $key = Grounding::normalize($r['surface']);
             if (!isset($seen[$key])) {
-                $seen[$key] = true;
+                $seen[$key] = count($replacements);
                 $replacements[] = $r;
+            } elseif ($replacements[$seen[$key]]['kind'] === 'exact_name') {
+                // Superseding a plan must not narrow an earlier match.
+                $replacements[$seen[$key]]['kind'] = $r['kind'] ?? 'identifier';
             }
         }
         usort($replacements, fn($a, $b) => mb_strlen($b['surface']) <=> mb_strlen($a['surface']));
@@ -176,6 +189,20 @@ class RedactionPlanner
             'clear_ai_summary' => !empty($plan['clear_ai_summary']) || !empty($old['clear_ai_summary']),
             'supersedes' => $previous->id,
         ]);
+    }
+
+    private function hasExactName(string $form): bool
+    {
+        $this->pageLayers ??= app(ParseInventory::class)->pageLayers($this->inventory);
+        foreach ($this->inventory->surfaces as $key => $text) {
+            // A match must exist in one source, never across an OCR boundary.
+            foreach ($this->pageLayers[$key] ?? [$text] as $source) {
+                if (SurfaceMatcher::count($source, $form, 'exact_name') > 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private function replacement(int $subjectId, string $surface, string $replacement, string $kind): array
@@ -244,6 +271,7 @@ class RedactionPlanner
 
         $sources = [];
         if ($this->inventory?->exists) {
+            $this->pageLayers ??= app(ParseInventory::class)->pageLayers($this->inventory);
             $refs = $this->inventory->sources;
             foreach ($this->inventory->surfaces as $key => $text) {
                 if ($id = $refs[$key]['file_id'] ?? null) {
@@ -272,7 +300,16 @@ class RedactionPlanner
             foreach ($replacements as $r) {
                 $pages = $body = 0;
                 foreach ($texts as $key => $text) {
-                    $n = SurfaceMatcher::count($text, $r['surface'], $r['kind']);
+                    $layers = $this->pageLayers[$key] ?? null;
+                    $n = SurfaceMatcher::count($layers['parse'] ?? $text, $r['surface'], $r['kind']);
+                    if ($layers) {
+                        // Mirror redact_pdf.py by summing the higher count
+                        // on each page. Both layers can show the same text.
+                        $n = max($n, SurfaceMatcher::count($layers['ocr'], $r['surface'], $r['kind']));
+                        // Require verification even if a phrase only matches
+                        // across the boundary between two layers.
+                        $n = $n ?: SurfaceMatcher::count($text, $r['surface'], $r['kind']);
+                    }
                     $touched = $touched || $n > 0;
                     if (str_starts_with($key, 'page:')) {
                         $pages += $n;

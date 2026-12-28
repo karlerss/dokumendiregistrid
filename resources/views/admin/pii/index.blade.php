@@ -263,6 +263,9 @@
                                         · {{ \Illuminate\Support\Str::limit($doc->series, 50) }}
                                         · <a class="underline" href="{{ route('document', ['document' => $doc->id]) }}">leht</a>
                                     </div>
+                                    @if($matter = $a->extraction?->effectiveMatter())
+                                        <div class="text-xs text-gray-600">{{ $matter }} @if($a->extraction->matterOverride?->matter) · parandatud @endif</div>
+                                    @endif
                                     @if($a->extraction?->summary)
                                         <div class="text-xs text-gray-600 mt-1">{{ $a->extraction->summary }}</div>
                                     @endif

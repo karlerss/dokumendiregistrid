@@ -6,6 +6,7 @@ use App\Application\Documents\Revisions;
 use App\Domain\Parsing\PageReader;
 use App\Lib\LLM\AiProvider;
 use App\Lib\Pii\Contexts;
+use App\Lib\Pii\Extractor;
 use App\Models\Document;
 use App\Models\File;
 use App\Models\Organisation;
@@ -56,7 +57,7 @@ class PipelineCommandsTest extends TestCase
         $this->assertDatabaseCount('pii_model_requests', 1);
         $this->assertSame(['llm'], DB::table('pii_detector_runs')->pluck('detector')->all());
         $extraction = $this->doc->piiExtractions()->sole();
-        $this->assertSame(2, $extraction->prompt_version);
+        $this->assertSame(Extractor::PROMPT_VERSION, $extraction->prompt_version);
         $this->assertTrue((bool)$extraction->full_run);
         $subject = $extraction->subjects()->sole();
         $this->assertSame('Mari Maasikas', $subject->name);

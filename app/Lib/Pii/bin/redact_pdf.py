@@ -34,12 +34,19 @@ def matches(text, surface, kind):
         a, b = unicodedata.category(first)[0], unicodedata.category(second)[0]
         return a == b and a in "LN"
 
+    def name_part(char):
+        category = unicodedata.category(char)
+        return category[0] in "LNM" or category == "Pd" or char in "'’"
+
     results = []
     pos = 0
     while (start := text.find(needle, pos)) >= 0:
         end = start + len(needle)
         pos = start + 1
-        if email:
+        if kind == "exact_name":
+            if (start and name_part(text[start - 1])) or (end < len(text) and name_part(text[end])):
+                continue
+        elif email:
             while start and (text[start - 1].isalnum() or text[start - 1] in "._%+-"):
                 start -= 1
         else:

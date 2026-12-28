@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Application\Documents\Revisions;
+use App\Application\Redaction\BuildRedactionPlan;
 use App\Jobs\AssessDocumentPii;
 use App\Jobs\ExtractDocumentPii;
 use App\Lib\LLM\AiProvider;
@@ -11,8 +13,10 @@ use App\Lib\Pii\Contexts;
 use App\Lib\Pii\Extractor;
 use App\Lib\Pii\Flags;
 use App\Lib\Pii\PdfRedactor;
+use App\Lib\Pii\PromptBuilder;
 use App\Lib\Pii\RedactionPlanner;
 use App\Lib\Pii\Redactor;
+use App\Lib\Pii\Schema;
 use App\Models\Document;
 use App\Models\DocumentRemoteState;
 use App\Models\File;
@@ -146,7 +150,7 @@ class PiiPipelineTest extends TestCase
 
         $row->refresh();
         $this->assertSame(PiiExtraction::STATUS_DONE, $row->status);
-        $this->assertSame(2, $row->prompt_version);
+        $this->assertSame(Extractor::PROMPT_VERSION, $row->prompt_version);
         $this->assertSame(['llm'], array_keys($row->detector_ids));
         $this->assertTrue((bool)$row->full_run);
         $this->assertSame(1100, $row->input_tokens + $row->output_tokens);
@@ -170,6 +174,82 @@ class PiiPipelineTest extends TestCase
 
         $this->assertCount(1, $row->raw_response['dropped_subjects']);
         $this->assertTrue($doc->fresh()->visible, 'extraction never changes visibility');
+    }
+
+    public function test_extraction_prompt_covers_the_current_classification_schema_on_every_chunk(): void
+    {
+        $prompt = PromptBuilder::systemPrompt();
+        $this->assertStringStartsWith($prompt, PromptBuilder::systemPrompt(true));
+        foreach ([...Schema::MATTERS, ...Contexts::ALL, ...Schema::ROLES, ...Schema::IDENTIFIER_TYPES, ...Flags::MODEL_FLAGS] as $choice) {
+            $this->assertMatchesRegularExpression('/\b'.$choice.'\b/', $prompt, "Missing guidance for $choice");
+        }
+    }
+
+    public function test_worker_preserves_distinct_inflected_forms_and_email_only_work_contacts(): void
+    {
+        Queue::fake();
+        $doc = $this->document();
+        $file = $doc->files()->sole();
+        $file->update(['contents' => $file->contents."\nM. Maasika vaie. M. Maasikas palub vastust.\n"
+            .'Koopia: info@example.test, ametnik.nimi@vald.example.test, kantselei@example.test']);
+        $response = $this->modelResponse();
+        $response['subjects'][0]['surface_forms'][] = 'M. Maasikas';
+        $response['subjects'][0]['surface_forms'][] = 'M. Maasika';
+        $response['subjects'][] = [
+            'name' => null, 'personal_code' => null, 'surface_forms' => ['ametnik.nimi'],
+            'linked_metadata_initials' => null, 'context' => Contexts::PUBLIC_OFFICIAL_WORK_MATTER,
+            'role' => 'ADDRESSEE', 'organisation' => 'Vallavalitsus',
+            'identifiers' => [['type' => 'EMAIL', 'value' => 'ametnik.nimi@vald.example.test', 'nature' => 'WORK']],
+            'subject_flags' => [], 'evidence' => 'ametnik.nimi@vald.example.test', 'confidence' => 'MEDIUM',
+        ];
+        $this->mock(AiProvider::class)->shouldReceive('getJsonWithUsage')->once()
+            ->with(PromptBuilder::systemPrompt(), \Mockery::on(fn($text) => str_contains($text, 'M. Maasika vaie')
+                && str_contains($text, 'ametnik.nimi@vald.example.test')), \Mockery::type('array'))
+            ->andReturn(['data' => $response, 'input_tokens' => 1000, 'output_tokens' => 100, 'model' => 'fake']);
+        $row = Extractor::request($doc, PiiExtraction::REQUESTED_BY_WORKER);
+        app(Extractor::class)->run($row);
+
+        $contact = $row->subjects()->whereNull('name')->sole();
+        $this->assertSame(['ametnik.nimi@vald.example.test'], array_column($contact->identifiers, 'value'));
+        $this->assertTrue($contact->identifiers[0]['verified']);
+        $assessment = app(Assessor::class)->assess($doc);
+        $plan = (new RedactionPlanner())->plan($doc->fresh(), $assessment, $row->subjects()->get());
+        $surfaces = array_column($plan['replacements'], 'surface');
+        $this->assertContains('M. Maasikas', $surfaces);
+        $this->assertContains('M. Maasika', $surfaces);
+        $this->assertNotContains('ametnik.nimi@vald.example.test', $surfaces);
+        $this->assertNotContains('ametnik.nimi', $surfaces);
+    }
+
+    public function test_preview_covers_an_omitted_abbreviation_only_for_the_same_verified_private_name(): void
+    {
+        Queue::fake();
+        $doc = $this->document();
+        $file = $doc->files()->sole();
+        $file->update(['contents' => 'Mari Kuke kiri. Mari Kukk palub vastust. M. Kukk esitas vaide. M. Kuke soov. M. Kukesaar jääb.']);
+        $response = $this->modelResponse();
+        $response['subjects'][0]['name'] = 'Mari Kukk';
+        $response['subjects'][0]['surface_forms'] = ['Mari Kukk', 'Mari Kuke', 'M. Kukk'];
+        $this->fakeAi($response);
+        $row = Extractor::request($doc, PiiExtraction::REQUESTED_BY_WORKER);
+        app(Extractor::class)->run($row);
+        $assessment = app(Assessor::class)->assess($doc);
+        $revision = app(Revisions::class)->current($doc);
+        $plan = app(BuildRedactionPlan::class)->run($revision, $assessment);
+        $person = $row->subjects()->where('name', 'Mari Kukk')->sole();
+        $this->assertNotContains('M. Kuke', $person->verifiedForms());
+        $additional = collect($plan['replacements'])->sole('kind', 'exact_name');
+        $this->assertSame($person->id, $additional['subject_id']);
+        $this->assertSame('M. Kuke', $additional['surface']);
+        $this->assertSame(1, $plan['files'][$file->id]['expected']['M. Kuke']);
+        $this->assertSame('M. K. kiri. M. K. palub vastust. M. K. esitas vaide. M. K. soov. M. Kukesaar jääb.',
+            RedactionPlanner::replaceAll($file->contents, $plan['replacements']));
+
+        $previous = new PiiRedaction(['plan' => ['replacements' => [
+            ['surface' => 'M. Kuke', 'kind' => 'name', 'replacement' => 'X'],
+        ]]]);
+        $continued = (new RedactionPlanner())->supersede($plan, $previous);
+        $this->assertSame('M. K.', RedactionPlanner::replaceAll('M. Kukele', $continued['replacements']));
     }
 
     private function authorized(Document $doc, array $plan): PiiRedaction

@@ -2,8 +2,14 @@
 
 namespace App\Application\Assessment;
 
+use App\Application\Documents\DocumentLock;
 use App\Application\Documents\Revisions;
+use App\Lib\Compliance\DecisionException;
+use App\Lib\Compliance\ReviewQueue;
+use App\Lib\Pii\Assessor;
+use App\Lib\Pii\Contexts;
 use App\Lib\Pii\Grounding;
+use App\Models\PiiAssessment;
 use App\Models\PiiExtraction;
 use App\Models\PiiSubject;
 use Illuminate\Support\Collection;
@@ -12,6 +18,40 @@ use Illuminate\Support\Facades\DB;
 /** Keep reviewer evidence independent of the model's subject IDs. */
 final class Overrides
 {
+    /** Save reviewer evidence and the resulting assessment together. */
+    public function correct(PiiSubject $subject, ?string $context, string $actor, ?string $note): PiiAssessment
+    {
+        if (($context !== null && !in_array($context, Contexts::ALL, true)) || trim($actor) === '' ||
+            mb_strlen($actor) > 64 || mb_strlen($note ?? '') > 500) {
+            throw new \InvalidArgumentException('Invalid context correction');
+        }
+        $result = app(DocumentLock::class)->run($subject->document_id, function () use ($subject, $context, $actor, $note) {
+            app(Revisions::class)->assertIdle($subject->document_id);
+            return DB::transaction(function () use ($subject, $context, $actor, $note) {
+                $current = Assessor::latestUsableExtraction($subject->document);
+                if (!$current || $current->id !== $subject->extraction_id) {
+                    throw new DecisionException('Analüüs on muutunud. Laadi dokument uuesti.');
+                }
+                $subject->refresh();
+                $override = $context === $subject->context ? null : $context;
+                if ($override !== $subject->context_override || ($override !== null && $note !== null && $note !== $subject->override_note)) {
+                    // The model event appends to pii_overrides, including a null entry when cleared.
+                    $subject->forceFill([
+                        'context_override' => $override, 'override_note' => $note,
+                        'overridden_by' => $actor, 'overridden_at' => now(),
+                    ])->save();
+                }
+                $assessment = app(Assessor::class)->assessExtraction($current);
+                app(ReviewQueue::class)->flagAssessment($assessment);
+                return $assessment;
+            }, 3);
+        }, wait: false);
+        if (!$result) {
+            throw new DecisionException('Dokumenti töödeldakse. Proovi hiljem uuesti.');
+        }
+        return $result;
+    }
+
     private static function identity(PiiSubject $subject): string
     {
         $forms = array_map([Grounding::class, 'normalize'], $subject->verifiedForms());

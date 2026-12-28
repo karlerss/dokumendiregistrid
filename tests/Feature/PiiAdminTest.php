@@ -158,6 +158,57 @@ class PiiAdminTest extends TestCase
         $this->assertSame(Rules::VERSION, $latest->rules_version);
     }
 
+    public function test_context_correction_keeps_the_raw_answer_and_can_be_cleared_without_publishing(): void
+    {
+        Queue::fake();
+        $doc = $this->doc();
+        $a = $this->assessed($doc);
+        $s = $a->extraction->subjects()->sole();
+        $url = route('pii.override', $s);
+        $fields = ['context_override' => Contexts::PUBLIC_FIGURE, 'override_note' => 'Komisjoni liige'];
+        $this->post($url, $fields)->assertForbidden();
+        $this->asAdmin()->post($url, $fields)->assertSessionHas('success');
+        $this->assertSame(Contexts::PRIVATE_PERSON_APPLICANT, $s->refresh()->context);
+        $this->assertSame(Contexts::PUBLIC_FIGURE, $s->effectiveContext());
+        $this->assertDatabaseHas('pii_overrides', [
+            'subject_id' => $s->id, 'actor' => 'user:'.auth()->id(),
+            'context' => Contexts::PUBLIC_FIGURE, 'note' => 'Komisjoni liige',
+        ]);
+        $this->get(route('document', $doc))->assertOk()->assertSee('Komisjoni liige')->assertSee('Mudeli hinnang oli');
+        $this->post($url, $fields)->assertSessionHas('success');
+        $this->assertDatabaseCount('pii_overrides', 1);
+        $this->assertDatabaseCount('pii_assessments', 2);
+        $this->post($url, ['context_override' => $s->context])->assertSessionHas('success');
+        $this->assertNull($s->refresh()->context_override);
+        $this->assertDatabaseCount('pii_overrides', 2);
+        $this->assertDatabaseHas('pii_overrides', ['subject_id' => $s->id, 'context' => null]);
+        $this->assertSame($a->band, \App\Lib\Pii\Assessor::currentAssessment($doc)->band);
+        $this->assertDatabaseCount('document_decisions', 0);
+        $this->assertDatabaseCount('pii_redactions', 0);
+        Queue::assertNothingPushed();
+    }
+
+    public function test_stale_or_busy_context_correction_leaves_history_alone(): void
+    {
+        $doc = $this->doc();
+        $a = $this->assessed($doc);
+        $s = $a->extraction->subjects()->sole();
+        $url = route('pii.override', $s);
+        $fields = ['context_override' => Contexts::PUBLIC_FIGURE];
+        $lock = Cache::lock("document-processing:$doc->id", 60);
+        $this->assertTrue($lock->get());
+        try {
+            $this->asAdmin()->post($url, $fields)->assertSessionHas('error');
+        } finally {
+            $lock->release();
+        }
+        $a->extraction->update(['superseded_at' => now()]);
+        $this->post($url, $fields)->assertSessionHas('error');
+        $this->assertNull($s->refresh()->context_override);
+        $this->assertDatabaseCount('pii_overrides', 0);
+        $this->assertDatabaseCount('pii_assessments', 1);
+    }
+
     public function test_apply_plan_button_redacts_with_the_assessment_plan(): void
     {
         Queue::fake();

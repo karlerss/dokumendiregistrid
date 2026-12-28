@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Application\Assessment\MatterOverrides;
+use App\Application\Assessment\Overrides;
 use App\Models\ComplianceAction;
 use App\Jobs\RedactBandsBatch;
 use App\Jobs\RemoveFailedRedactions;
@@ -55,7 +57,7 @@ class PiiController extends Controller
         } else {
             $assessments = (clone $base)
                 ->select('pii_assessments.*')
-                ->with(['document.organisation', 'extraction.subjects', 'document.piiRedactions'])
+                ->with(['document.organisation', 'extraction.subjects', 'extraction.matterOverride', 'document.piiRedactions'])
                 ->orderByRaw("case pii_assessments.band when 'HIGH' then 0 when 'WARN' then 1 else 2 end")
                 ->orderByDesc('pii_assessments.id')
                 ->paginate(50)
@@ -93,7 +95,8 @@ class PiiController extends Controller
             'failures' => $failures,
             'inProgress' => $inProgress,
             'lia' => $assessments
-                ? $assessments->getCollection()->mapWithKeys(fn(PiiAssessment $a) => [$a->document_id => $a->document ? (new LegitimateInterest())->assess($a->document) : null])
+                ? $assessments->getCollection()->mapWithKeys(fn(PiiAssessment $a) => [$a->document_id => $a->document
+                    ? (new LegitimateInterest())->assess((clone $a->document)->setRelation('latestPiiAssessment', $a)) : null])
                 : collect(),
             'failedRedactions' => $failedRedactions,
             'failedRedactionCount' => $failedRedactionCount,
@@ -157,7 +160,7 @@ class PiiController extends Controller
             ->when($review === 'reviewed', fn($q) => $q->whereNotNull('pii_assessments.reviewed_at'))
             ->when($orgId, fn($q) => $q->where('documents.organisation_id', $orgId))
             ->when($series, fn($q) => $q->where('documents.series', $series))
-            ->when($matter, fn($q) => $q->whereExists(fn($s) => $s->selectRaw('1')->from('pii_extractions')->whereColumn('pii_extractions.id', 'pii_assessments.extraction_id')->where('matter', $matter)))
+            ->when($matter, fn($q) => $q->whereHas('extraction', fn($s) => $s->whereEffectiveMatter($matter)))
             ->when($flag, fn($q) => $q->whereExists(fn($s) => $s->selectRaw('1')->from('pii_extractions')->whereColumn('pii_extractions.id', 'pii_assessments.extraction_id')->where('flags', 'like', '%"' . $flag . '"%')))
             ->when($context, fn($q) => $q->whereExists(fn($s) => $s->selectRaw('1')->from('pii_subjects')->whereColumn('pii_subjects.extraction_id', 'pii_assessments.extraction_id')->where(fn($w) => $w->where('context_override', $context)->orWhere(fn($x) => $x->whereNull('context_override')->where('context', $context)))))
             ->when($redacted === '1', fn($q) => $q->whereNotNull('documents.redacted_at'))
@@ -257,6 +260,21 @@ class PiiController extends Controller
         return redirect()->to(route('document', ['document' => $document->id]) . '#isikuandmed');
     }
 
+    public function matterOverride(Request $request, PiiExtraction $extraction, MatterOverrides $overrides)
+    {
+        $data = $request->validate([
+            'matter_override' => ['present', 'nullable', 'string', 'in:' . implode(',', Schema::MATTERS)],
+            'matter_note' => ['required', 'string', 'max:500'],
+        ]);
+        try {
+            $overrides->record($extraction, $data['matter_override'], AdminActions::actor(), $data['matter_note']);
+        } catch (DecisionException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        return back()->with('success', 'Asja liik on salvestatud.');
+    }
+
     /** Before/after snippets around each replacement, for the preview. */
 
     public function extract(Document $document)
@@ -277,22 +295,14 @@ class PiiController extends Controller
     public function override(Request $request, PiiSubject $subject)
     {
         $data = $request->validate([
-            'context_override' => ['nullable', 'string', 'in:' . implode(',', Contexts::ALL)],
+            'context_override' => ['present', 'nullable', 'string', 'in:' . implode(',', Contexts::ALL)],
             'override_note' => ['nullable', 'string', 'max:500'],
         ]);
-        $override = $data['context_override'] ?: null;
-        if ($override === $subject->context) {
-            $override = null; // same as the model's answer: no override needed
+        try {
+            app(Overrides::class)->correct($subject, $data['context_override'] ?? null, AdminActions::actor(), $data['override_note'] ?? null);
+        } catch (DecisionException $e) {
+            return back()->with('error', $e->getMessage());
         }
-        $subject->forceFill([
-            'context_override' => $override,
-            'override_note' => $data['override_note'] ?? null,
-            'overridden_by' => AdminActions::actor(),
-            'overridden_at' => now(),
-        ])->save();
-
-        // Cheap and pure: recompute right away rather than waiting for the worker.
-        (new Assessor())->assessExtraction($subject->extraction);
 
         return back()->with('success', 'Kontekst salvestatud ja hinnang uuendatud.');
     }
